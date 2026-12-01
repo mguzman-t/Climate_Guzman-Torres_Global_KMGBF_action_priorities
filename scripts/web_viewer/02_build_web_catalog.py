@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Build the versioned KM-GBF Target 4 v2 web catalogue and country statistics.
+"""Build the KM-GBF eight-action web catalogue and country statistics.
 
-The workflow exports the nine-action calibrated products, copies the supplied
-EPSG:8857 country boundaries, and derives fractional-area-weighted national
-summaries for every SSP × connectivity radius. Country overlap fractions are
-estimated by configurable sub-cell supersampling in the Equal Earth projection.
-Selection percentages and agreement are ensemble summaries, not probabilities.
+Eight management actions compete.  Target 4 is exported and summarised as a
+separate cross-cutting threatened-species conservation layer.  Country results
+use exact polygon-intersection areas between the validated EPSG:8857 Natural
+Earth 1:10m country geometry and the 50-km Equal Earth raster grid. The outputs
+include ensemble-weighted action allocations,
+modal areas, agreement, Target 4 diagnostics, and threshold-free continuous
+action–Target 4 co-prioritisation.
+
+The script owns ``docs/data``, ``docs/data_png`` and ``docs/country_stats``.  It
+never deletes ``docs/index.html``, ``docs/app.js``, ``docs/styles.css`` or the
+validated analytical country-boundary GeoJSON. A separate, optionally simplified
+1:10m-derived GeoJSON is written for browser display.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 from collections import defaultdict
@@ -24,41 +33,48 @@ from typing import Iterable, Mapping, Sequence
 import numpy as np
 import rasterio
 from affine import Affine
-from rasterio.features import geometry_window, rasterize
+from rasterio.features import geometry_window
 from rasterio.windows import Window
-from shapely.geometry import mapping, shape
+from shapely.geometry import Polygon, mapping, shape
+from shapely.prepared import prep
 
 from config import (
-    ACTION_CODES,
     ACTION_COLORS,
     ACTION_LABELS,
     AGREEMENT_CLASSES,
     ALL_PRIMARY_CODES,
     ANALYSIS_ROOT,
+    COUNTRY_IDENTIFIER_FIELDS,
     COUNTRY_BOUNDARIES,
     COUNTRY_FIELDS,
+    CROSSCUTTING_MANIFEST_NAME,
     DOCS,
     EXPECTED_CALIBRATION_METHOD,
     EXPECTED_CALIBRATION_VERSION,
+    EXPECTED_COUNTRY_FEATURES,
     EXPECTED_MEMBER_COUNT,
-    EXPECTED_SCORER_VERSION,
+    MANAGEMENT_ACTION_CODES,
+    POSTPROCESSING_VERSION,
     RADII,
     RADIUS_LABELS,
     SCHEMA_VERSION,
+    DISPLAY_BOUNDARY_FILENAME,
     SSPS,
     SSP_LABELS,
+    TARGET4_COLOR,
     TARGET4_DIAGNOSTICS,
+    TARGET4_LABEL,
 )
-
-BOUNDARY_FILENAME = "ne_110m_admin_0_countries_8857.geojson"
 
 
 @dataclass(frozen=True)
 class Country:
-    """One country and the attributes exposed by the viewer."""
-
     properties: dict
     geometry: object
+
+    @property
+    def key(self) -> str:
+        return str(self.properties["WEB_ID"])
 
     @property
     def iso3(self) -> str:
@@ -71,8 +87,6 @@ class Country:
 
 @dataclass(frozen=True)
 class CountryWeights:
-    """Sparse fractional cell coverage for one country on the analysis grid."""
-
     rows: np.ndarray
     cols: np.ndarray
     fractions: np.ndarray
@@ -87,9 +101,7 @@ class GridDefinition:
 
 
 class NumpyJSONEncoder(json.JSONEncoder):
-    """Serialise NumPy scalar values without losing JSON compatibility."""
-
-    def default(self, value):  # noqa: D401
+    def default(self, value):
         if isinstance(value, np.integer):
             return int(value)
         if isinstance(value, np.floating):
@@ -101,22 +113,35 @@ class NumpyJSONEncoder(json.JSONEncoder):
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     parser.add_argument("--analysis-root", type=Path, default=ANALYSIS_ROOT)
-    parser.add_argument("--countries", type=Path, default=COUNTRY_BOUNDARIES)
+    parser.add_argument(
+        "--countries",
+        type=Path,
+        default=COUNTRY_BOUNDARIES,
+        help="Validated Natural Earth 1:10m Admin-0 GeoJSON in EPSG:8857.",
+    )
     parser.add_argument("--docs", type=Path, default=DOCS)
     parser.add_argument(
-        "--supersample",
+        "--display-simplify-meters",
+        type=float,
+        default=2500.0,
+        help=(
+            "Topology-preserving simplification tolerance for the browser-only "
+            "1:10m-derived boundary. Use 0 to retain every source vertex."
+        ),
+    )
+    parser.add_argument(
+        "--expected-country-features",
         type=int,
-        default=8,
-        help="Linear sub-cell sampling factor for national area fractions.",
+        default=EXPECTED_COUNTRY_FEATURES,
+        help="Required feature count in the validated analytical GeoJSON.",
     )
     parser.add_argument(
         "--no-cog",
         action="store_true",
-        help="Copy GeoTIFFs instead of using gdal_translate to create COGs.",
+        help="Copy GeoTIFFs rather than converting them to cloud-optimised GeoTIFFs.",
     )
     return parser.parse_args(argv)
 
@@ -128,36 +153,38 @@ def read_json(path: Path) -> dict:
     return value
 
 
+def write_json(path: Path, payload: Mapping, *, compact: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + f".tmp.{os.getpid()}")
+    kwargs = {"ensure_ascii": False, "cls": NumpyJSONEncoder}
+    if compact:
+        kwargs["separators"] = (",", ":")
+    else:
+        kwargs["indent"] = 2
+    temporary.write_text(json.dumps(payload, **kwargs), encoding="utf-8")
+    temporary.replace(path)
+
+
 def validate_analysis_identity(root: Path) -> dict:
-    """Refuse stale eight-action or pre-v2 Target 4 results."""
-    manifest_path = root / "calibration" / "calibration_manifest.json"
+    manifest_path = root / CROSSCUTTING_MANIFEST_NAME
     if not manifest_path.is_file():
         raise FileNotFoundError(manifest_path)
     manifest = read_json(manifest_path)
-    expected_codes = list(ACTION_CODES)
-    checks = {
-        "calibration_version": (
-            manifest.get("calibration_version"),
-            EXPECTED_CALIBRATION_VERSION,
-        ),
-        "method": (manifest.get("method"), EXPECTED_CALIBRATION_METHOD),
-        "expected_scorer_version": (
-            manifest.get("expected_scorer_version"),
-            EXPECTED_SCORER_VERSION,
-        ),
-        "policy_codes": (manifest.get("policy_codes"), expected_codes),
-        "competing_action_count": (
-            manifest.get("competing_action_count"),
-            len(ACTION_CODES),
-        ),
+    expected = {
+        "postprocessing_version": POSTPROCESSING_VERSION,
+        "competing_management_action_codes": list(MANAGEMENT_ACTION_CODES),
+        "target4_crosscutting_code": 4,
+        "target4_competes": False,
+        "coprioritisation_mode": "continuous_only",
+        "expected_member_count": EXPECTED_MEMBER_COUNT,
+        "expected_calibration_version": EXPECTED_CALIBRATION_VERSION,
+        "expected_calibration_method": EXPECTED_CALIBRATION_METHOD,
     }
-    for field, (observed, expected) in checks.items():
-        if observed != expected:
+    for field, wanted in expected.items():
+        if manifest.get(field) != wanted:
             raise ValueError(
-                f"{manifest_path}: {field}={observed!r}; expected {expected!r}"
+                f"{manifest_path}: {field}={manifest.get(field)!r}; expected {wanted!r}"
             )
-    if manifest.get("calibration_rebuilt_for_target4_proportional_decline_v2") is not True:
-        raise ValueError(f"{manifest_path}: Target 4 v2 rebuild flag is not true")
 
     counts = {}
     for ssp in SSPS:
@@ -168,77 +195,144 @@ def validate_analysis_identity(root: Path) -> dict:
                 raise FileNotFoundError(metadata_path)
             metadata = read_json(metadata_path)
             required = {
+                "postprocessing_version": POSTPROCESSING_VERSION,
                 "ssp": ssp,
                 "radius_pixels": radius,
                 "member_count": EXPECTED_MEMBER_COUNT,
-                "calibration_version": EXPECTED_CALIBRATION_VERSION,
-                "calibration_method": EXPECTED_CALIBRATION_METHOD,
-                "target4_policy_code": 4,
-                "competing_action_count": len(ACTION_CODES),
-                "same_calibration_for_all_ssps_and_radii": True,
-                "calibration_rebuilt_for_target4_proportional_decline_v2": True,
+                "source_calibration_version": EXPECTED_CALIBRATION_VERSION,
+                "source_calibration_method": EXPECTED_CALIBRATION_METHOD,
+                "management_action_codes": list(MANAGEMENT_ACTION_CODES),
+                "competing_management_action_count": len(MANAGEMENT_ACTION_CODES),
+                "target4_crosscutting_code": 4,
+                "target4_competes": False,
+                "all_primary_codes": list(ALL_PRIMARY_CODES),
+                "coprioritisation_mode": "continuous_only",
             }
-            for field, expected in required.items():
-                observed = metadata.get(field)
-                if observed != expected:
+            for field, wanted in required.items():
+                if metadata.get(field) != wanted:
                     raise ValueError(
-                        f"{metadata_path}: {field}={observed!r}; expected {expected!r}"
+                        f"{metadata_path}: {field}={metadata.get(field)!r}; expected {wanted!r}"
                     )
             counts[group] = int(metadata["member_count"])
     return {
         "ensembleSize": EXPECTED_MEMBER_COUNT,
         "calibrationVersion": EXPECTED_CALIBRATION_VERSION,
         "calibrationMethod": EXPECTED_CALIBRATION_METHOD,
-        "scorerVersion": EXPECTED_SCORER_VERSION,
+        "postprocessingVersion": POSTPROCESSING_VERSION,
+        "coprioritisationMode": "continuous_only",
         "groupMemberCounts": counts,
     }
 
 
-def load_countries(path: Path) -> tuple[dict, list[Country]]:
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def stable_country_id(properties: Mapping, index: int, seen: set[str]) -> str:
+    candidates = []
+    for field in COUNTRY_IDENTIFIER_FIELDS:
+        value = str(properties.get(field) or "").strip().upper()
+        if value and value != "-99":
+            candidates.append(value)
+    base = candidates[0] if candidates else f"NE_{index + 1:03d}"
+    value = base
+    counter = 2
+    while value in seen:
+        value = f"{base}_{counter}"
+        counter += 1
+    return value
+
+
+def load_countries(path: Path, expected_features: int) -> tuple[dict, list[Country]]:
     if not path.is_file():
         raise FileNotFoundError(path)
     collection = read_json(path)
     if collection.get("type") != "FeatureCollection":
         raise ValueError(f"{path}: expected a GeoJSON FeatureCollection")
-    crs_text = json.dumps(collection.get("crs", {})).upper()
-    if "8857" not in crs_text:
+    if "8857" not in json.dumps(collection.get("crs", {})).upper():
         raise ValueError(f"{path}: country boundaries must declare EPSG:8857")
-
-    countries = []
-    seen = set()
-    for index, feature in enumerate(collection.get("features", [])):
+    features = collection.get("features", [])
+    if len(features) != expected_features:
+        raise ValueError(
+            f"{path}: expected {expected_features} features, found {len(features)}"
+        )
+    countries: list[Country] = []
+    seen: set[str] = set()
+    for index, feature in enumerate(features):
         properties = feature.get("properties") or {}
         missing = [name for name in COUNTRY_FIELDS if name not in properties]
         if missing:
             raise ValueError(f"{path}: feature {index} lacks {missing}")
-        iso3 = str(properties.get("ISO_A3") or "").strip()
-        if not iso3 or iso3 == "-99":
-            continue
-        if iso3 in seen:
-            raise ValueError(f"{path}: duplicate ISO_A3 {iso3}")
+        web_id = stable_country_id(properties, index, seen)
         geometry = shape(feature.get("geometry"))
-        if geometry.is_empty:
-            continue
         if not geometry.is_valid:
-            geometry = geometry.buffer(0)
+            raise ValueError(
+                f"{path}: feature {index} ({web_id}) is invalid; use the validated file"
+            )
         if geometry.is_empty:
-            continue
-        selected = {field: properties.get(field) for field in COUNTRY_FIELDS}
-        countries.append(Country(selected, geometry))
-        seen.add(iso3)
-
+            raise ValueError(f"{path}: feature {index} ({web_id}) has empty geometry")
+        retained = {field: properties.get(field) for field in COUNTRY_FIELDS}
+        for field in COUNTRY_IDENTIFIER_FIELDS:
+            retained[field] = properties.get(field)
+        retained["WEB_ID"] = web_id
+        countries.append(
+            Country(retained, geometry)
+        )
+        seen.add(web_id)
     countries.sort(key=lambda item: item.name)
     if not countries:
         raise ValueError(f"{path}: no usable country features")
     return collection, countries
 
 
+def build_display_collection(
+    source_collection: Mapping, countries: Sequence[Country], tolerance_m: float
+) -> dict:
+    if tolerance_m < 0:
+        raise ValueError("--display-simplify-meters must be non-negative")
+    features = []
+    for country in countries:
+        geometry = country.geometry
+        if tolerance_m > 0:
+            simplified = geometry.simplify(tolerance_m, preserve_topology=True)
+            if not simplified.is_empty and simplified.is_valid:
+                geometry = simplified
+        features.append(
+            {
+                "type": "Feature",
+                "properties": country.properties,
+                "geometry": mapping(geometry),
+            }
+        )
+    return {
+        "type": "FeatureCollection",
+        "name": "Natural Earth 1:10m Admin-0 countries (viewer display)",
+        "crs": source_collection.get(
+            "crs",
+            {
+                "type": "name",
+                "properties": {"name": "urn:ogc:def:crs:EPSG::8857"},
+            },
+        ),
+        "features": features,
+    }
+
+
+def reset_directory(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path)
+    path.mkdir(parents=True)
+
+
 def export_raster(source: Path, destination: Path, use_cog: bool) -> None:
     if not source.is_file():
         raise FileNotFoundError(source)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists() or destination.is_symlink():
-        destination.unlink()
+    destination.unlink(missing_ok=True)
     if use_cog and shutil.which("gdal_translate"):
         subprocess.run(
             [
@@ -270,6 +364,7 @@ def add_layer(
     radius: int,
     data_dir: Path,
     use_cog: bool,
+    *,
     required: bool = True,
     **extra,
 ) -> None:
@@ -291,11 +386,7 @@ def add_layer(
     layers.append(layer)
 
 
-def build_layers(
-    root: Path,
-    data_dir: Path,
-    use_cog: bool,
-) -> list[dict]:
+def build_layers(root: Path, data_dir: Path, use_cog: bool) -> list[dict]:
     layers: list[dict] = []
     for ssp in SSPS:
         for radius in RADII:
@@ -305,7 +396,7 @@ def build_layers(
                 layers,
                 folder / "kmgbf_modal_priority.tif",
                 f"priority_{ssp}_rad{radius}.tif",
-                "Modal strategic action",
+                "Modal management action (eight-action competition)",
                 "categorical",
                 "priority",
                 ssp,
@@ -318,7 +409,7 @@ def build_layers(
                 layers,
                 folder / "kmgbf_modal_priority_agreement_percent.tif",
                 f"modal_agreement_{ssp}_rad{radius}.tif",
-                "Modal-action ensemble agreement",
+                "Modal management-action ensemble agreement",
                 "continuous",
                 "priority",
                 ssp,
@@ -333,9 +424,9 @@ def build_layers(
             )
             add_layer(
                 layers,
-                folder / "kmgbf_mean_winning_margin_fixed_pooled_calibrated.tif",
+                folder / "kmgbf_mean_winning_margin_eight_actions_calibrated.tif",
                 f"winning_margin_{ssp}_rad{radius}.tif",
-                "Mean calibrated winning margin",
+                "Mean eight-action calibrated winning margin",
                 "continuous",
                 "priority_diagnostics",
                 ssp,
@@ -366,13 +457,13 @@ def build_layers(
                 metric="available_member_count",
             )
 
-            for code in ACTION_CODES:
+            for code in MANAGEMENT_ACTION_CODES:
                 label = ACTION_LABELS[code]
                 add_layer(
                     layers,
                     folder / f"policy_selection_percent_code{code}.tif",
                     f"selection_code{code}_{ssp}_rad{radius}.tif",
-                    f"{label} · ensemble selection",
+                    f"{label} · ensemble-weighted selection",
                     "continuous",
                     "selection",
                     ssp,
@@ -388,8 +479,7 @@ def build_layers(
                 )
                 add_layer(
                     layers,
-                    folder
-                    / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif",
+                    folder / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif",
                     f"calibrated_score_code{code}_{ssp}_rad{radius}.tif",
                     f"{label} · mean calibrated score",
                     "continuous",
@@ -405,7 +495,6 @@ def build_layers(
                     palette="plasma",
                     metric="mean_calibrated_score",
                 )
-
             for code in (0, 97):
                 add_layer(
                     layers,
@@ -426,6 +515,23 @@ def build_layers(
                     metric="ensemble_selection",
                 )
 
+            add_layer(
+                layers,
+                folder / "target4_crosscutting_mean_fixed_pooled_calibrated_score.tif",
+                f"target4_crosscutting_{ssp}_rad{radius}.tif",
+                f"{TARGET4_LABEL} · mean calibrated score",
+                "continuous",
+                "target4",
+                ssp,
+                radius,
+                data_dir,
+                use_cog,
+                min=0,
+                max=100,
+                units="empirical percentile",
+                palette="t4",
+                metric="target4_crosscutting_score",
+            )
             for metric, definition in TARGET4_DIAGNOSTICS.items():
                 add_layer(
                     layers,
@@ -438,7 +544,6 @@ def build_layers(
                     radius,
                     data_dir,
                     use_cog,
-                    action=4,
                     min=0,
                     max=100,
                     units="ensemble mean, 0–100",
@@ -446,75 +551,45 @@ def build_layers(
                     metric=metric,
                 )
 
-            connectivity = {
-                "impeded": "Impeded connectivity",
-                "diffuse": "Diffuse connectivity",
-                "channelized": "Channelised connectivity",
-                "intensified": "Intensified connectivity",
-                "concentrated": "Concentrated connectivity",
-            }
-            for name, title in connectivity.items():
-                add_layer(
-                    layers,
-                    folder / f"connectivity_{name}_agreement_percent.tif",
-                    f"connectivity_{name}_{ssp}_rad{radius}.tif",
-                    f"{title} · ensemble agreement",
-                    "continuous",
-                    "connectivity",
-                    ssp,
-                    radius,
-                    data_dir,
-                    use_cog,
-                    required=False,
-                    min=0,
-                    max=100,
-                    units="% of available ensemble members",
-                    palette="agreement",
-                    metric="connectivity_agreement",
+            for code in MANAGEMENT_ACTION_CODES:
+                label = ACTION_LABELS[code]
+                coprior_layers = (
+                    (
+                        f"coprioritisation_mean_t4_score_when_action_code{code}.tif",
+                        f"coprior_mean_t4_action_code{code}_{ssp}_rad{radius}.tif",
+                        f"Spatial association · mean calibrated T4 score within observations selecting {label}",
+                        "coprioritisation_mean_t4_within_action",
+                        "calibrated percentile",
+                        "t4",
+                    ),
+                    (
+                        f"coprioritisation_t4_signal_allocation_percent_code{code}.tif",
+                        f"coprior_t4_signal_allocation_code{code}_{ssp}_rad{radius}.tif",
+                        f"Spatial allocation · share of total modelled T4 priority signal associated with {label}",
+                        "coprioritisation_t4_signal_allocation",
+                        "% of total calibrated Target 4 signal",
+                        "action_t4_signal",
+                    ),
                 )
-
-            target2 = (
-                (
-                    "target2_mean_recovery_score.tif",
-                    "target2_recovery",
-                    "Projected secondary-land recovery score",
-                    1,
-                    "ylgn",
-                ),
-                (
-                    "target2_mean_recovery_alignment_index.tif",
-                    "target2_recovery_alignment",
-                    "Restoration priority–recovery alignment",
-                    100,
-                    "ylgn",
-                ),
-                (
-                    "target2_mean_restoration_gap_index.tif",
-                    "target2_restoration_gap",
-                    "Restoration priority gap",
-                    100,
-                    "magma",
-                ),
-            )
-            for filename, metric, title, maximum, palette in target2:
-                add_layer(
-                    layers,
-                    folder / filename,
-                    f"{metric}_{ssp}_rad{radius}.tif",
-                    title,
-                    "continuous",
-                    "target2",
-                    ssp,
-                    radius,
-                    data_dir,
-                    use_cog,
-                    required=False,
-                    min=0,
-                    max=maximum,
-                    units="index",
-                    palette=palette,
-                    metric=metric,
-                )
+                for filename, output, title, metric, units, palette in coprior_layers:
+                    add_layer(
+                        layers,
+                        folder / filename,
+                        output,
+                        title,
+                        "continuous",
+                        "coprioritisation",
+                        ssp,
+                        radius,
+                        data_dir,
+                        use_cog,
+                        action=code,
+                        min=0,
+                        max=100,
+                        units=units,
+                        palette=palette,
+                        metric=metric,
+                    )
     return layers
 
 
@@ -535,24 +610,40 @@ def component_geometries(geometry) -> Iterable[object]:
         for part in geometry.geoms:
             yield from component_geometries(part)
     else:
-        raise ValueError(f"Unsupported country geometry type: {geometry.geom_type}")
+        raise ValueError(f"Unsupported geometry type: {geometry.geom_type}")
 
 
-def fractional_country_weights(
-    dataset: rasterio.io.DatasetReader,
-    country: Country,
-    supersample: int,
+def cell_polygon(transform: Affine, row: int, col: int) -> Polygon:
+    """Return the exact projected polygon of one raster cell."""
+    return Polygon(
+        [
+            transform * (col, row),
+            transform * (col + 1, row),
+            transform * (col + 1, row + 1),
+            transform * (col, row + 1),
+        ]
+    )
+
+
+def exact_country_weights(
+    dataset: rasterio.io.DatasetReader, country: Country
 ) -> CountryWeights:
-    """Rasterise polygon components at sub-cell resolution into sparse weights."""
+    """Calculate exact cell-country intersection fractions in EPSG:8857.
+
+    Components are windowed independently so geographically dispersed countries
+    do not trigger world-sized candidate windows. Interior cells use their full
+    polygon area; boundary cells use Shapely polygon intersections. No raster
+    supersampling or centre-point approximation is used.
+    """
     accumulated: dict[tuple[int, int], float] = defaultdict(float)
     full_window = Window(0, 0, dataset.width, dataset.height)
-
     for component in component_geometries(country.geometry):
+        prepared = prep(component)
         try:
             window = geometry_window(dataset, [mapping(component)], pad_x=0, pad_y=0)
+            window = window.intersection(full_window)
         except Exception:
             continue
-        window = window.intersection(full_window)
         row0 = max(0, int(math.floor(window.row_off)))
         col0 = max(0, int(math.floor(window.col_off)))
         row1 = min(dataset.height, int(math.ceil(window.row_off + window.height)))
@@ -560,39 +651,37 @@ def fractional_country_weights(
         height, width = row1 - row0, col1 - col0
         if height <= 0 or width <= 0:
             continue
-        clipped = Window(col0, row0, width, height)
-        base_transform = rasterio.windows.transform(clipped, dataset.transform)
-        high_transform = base_transform * Affine.scale(1.0 / supersample)
-        high = rasterize(
-            [(mapping(component), 1)],
-            out_shape=(height * supersample, width * supersample),
-            transform=high_transform,
-            fill=0,
-            dtype="uint8",
-            all_touched=False,
-        )
-        fractions = high.reshape(
-            height, supersample, width, supersample
-        ).mean(axis=(1, 3))
-        local_rows, local_cols = np.nonzero(fractions > 0)
-        for local_row, local_col in zip(local_rows.tolist(), local_cols.tolist()):
-            key = (row0 + local_row, col0 + local_col)
-            accumulated[key] = min(
-                1.0,
-                accumulated[key] + float(fractions[local_row, local_col]),
-            )
-
+        for row in range(row0, row1):
+            for col in range(col0, col1):
+                cell = cell_polygon(dataset.transform, row, col)
+                if not prepared.intersects(cell):
+                    continue
+                cell_area = float(cell.area)
+                if cell_area <= 0:
+                    raise ValueError("Raster cell has non-positive projected area")
+                if prepared.covers(cell):
+                    intersection_area = cell_area
+                else:
+                    intersection_area = float(component.intersection(cell).area)
+                if intersection_area <= 0:
+                    continue
+                key = row, col
+                accumulated[key] = min(
+                    1.0,
+                    accumulated[key] + min(1.0, intersection_area / cell_area),
+                )
     if not accumulated:
         return CountryWeights(
             np.empty(0, dtype=np.int32),
             np.empty(0, dtype=np.int32),
-            np.empty(0, dtype=np.float32),
+            np.empty(0, dtype=np.float64),
         )
     keys = sorted(accumulated)
-    rows = np.asarray([key[0] for key in keys], dtype=np.int32)
-    cols = np.asarray([key[1] for key in keys], dtype=np.int32)
-    fractions = np.asarray([accumulated[key] for key in keys], dtype=np.float32)
-    return CountryWeights(rows, cols, fractions)
+    return CountryWeights(
+        np.asarray([key[0] for key in keys], dtype=np.int32),
+        np.asarray([key[1] for key in keys], dtype=np.int32),
+        np.asarray([accumulated[key] for key in keys], dtype=np.float64),
+    )
 
 
 def read_array(path: Path, expected: GridDefinition) -> np.ndarray:
@@ -606,7 +695,7 @@ def read_array(path: Path, expected: GridDefinition) -> np.ndarray:
             source.height,
         )
         if observed != expected:
-            raise ValueError(f"{path}: raster grid differs from the reference grid")
+            raise ValueError(f"{path}: grid differs from the reference")
         band = source.read(1, masked=True)
     return np.asarray(band.astype("float32").filled(np.nan), dtype=np.float32)
 
@@ -618,11 +707,7 @@ def weighted_mean(values: np.ndarray, weights: np.ndarray) -> float | None:
     return float(np.average(values[valid], weights=weights[valid]))
 
 
-def weighted_quantile(
-    values: np.ndarray,
-    weights: np.ndarray,
-    quantile: float,
-) -> float | None:
+def weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float | None:
     valid = np.isfinite(values) & np.isfinite(weights) & (weights > 0)
     if not np.any(valid):
         return None
@@ -633,11 +718,66 @@ def weighted_quantile(
     weights = weights[order]
     cumulative = np.cumsum(weights) - 0.5 * weights
     cumulative /= np.sum(weights)
-    return float(np.interp(quantile, cumulative, values))
+    return float(np.interp(q, cumulative, values))
 
 
 def rounded(value: float | None, digits: int = 4) -> float | None:
-    return None if value is None or not np.isfinite(value) else round(float(value), digits)
+    if value is None or not np.isfinite(value):
+        return None
+    result = round(float(value), digits)
+    # JSON permits -0.0, but it is visually misleading in percentage displays.
+    return 0.0 if result == 0 else result
+
+
+def ratio_percent(numerator: float | None, denominator: float | None) -> float | None:
+    if numerator is None or denominator is None or denominator <= 0:
+        return None
+    return 100.0 * numerator / denominator
+
+
+def load_group_arrays(folder: Path, grid: GridDefinition) -> dict[str, np.ndarray]:
+    paths: dict[str, Path] = {
+        "modal_priority": folder / "kmgbf_modal_priority.tif",
+        "modal_agreement": folder / "kmgbf_modal_priority_agreement_percent.tif",
+        "available_member_count": folder / "available_member_count.tif",
+        "target4_calibrated_score": folder / "target4_crosscutting_mean_fixed_pooled_calibrated_score.tif",
+        "target4_valid_member_count": folder / "target4_crosscutting_valid_member_count.tif",
+    }
+    for code in ALL_PRIMARY_CODES:
+        paths[f"selection_{code}"] = folder / f"policy_selection_percent_code{code}.tif"
+    for code in MANAGEMENT_ACTION_CODES:
+        paths[f"calibrated_score_{code}"] = folder / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif"
+        paths[f"coprior_mean_t4_action_{code}"] = folder / f"coprioritisation_mean_t4_score_when_action_code{code}.tif"
+        paths[f"coprior_t4_signal_allocation_{code}"] = folder / f"coprioritisation_t4_signal_allocation_percent_code{code}.tif"
+    for metric, definition in TARGET4_DIAGNOSTICS.items():
+        paths[metric] = folder / definition["file"]
+    return {name: read_array(path, grid) for name, path in paths.items()}
+
+
+def empty_country_record(country: Country, ssp: str, radius: int) -> dict:
+    record = {
+        field: country.properties.get(field)
+        for field in ["WEB_ID", "ADM0_A3", *COUNTRY_FIELDS]
+    }
+    record.update(
+        {
+            "ssp": ssp,
+            "ssp_label": SSP_LABELS[ssp],
+            "radius": radius,
+            "radius_label": RADIUS_LABELS[radius],
+            "valid_analysed_area_km2": 0.0,
+            "valid_analysed_cells": 0,
+            "valid_analysed_equivalent_cells": 0.0,
+            "modal_portfolio": [],
+            "ensemble_weighted_allocations": {},
+            "action_metrics": {},
+            "modal_agreement": {},
+            "target4": {},
+            "coprioritisation": {},
+            "comparison_metrics": {},
+        }
+    )
+    return record
 
 
 def summarise_country(
@@ -648,8 +788,13 @@ def summarise_country(
     radius: int,
     cell_area_km2: float,
 ) -> dict:
-    row = {field: country.properties.get(field) for field in COUNTRY_FIELDS}
-    row.update(
+    if weights.fractions.size == 0:
+        return empty_country_record(country, ssp, radius)
+    record = {
+        field: country.properties.get(field)
+        for field in ["WEB_ID", "ADM0_A3", *COUNTRY_FIELDS]
+    }
+    record.update(
         {
             "ssp": ssp,
             "ssp_label": SSP_LABELS[ssp],
@@ -657,230 +802,305 @@ def summarise_country(
             "radius_label": RADIUS_LABELS[radius],
         }
     )
-    if weights.fractions.size == 0:
-        row.update(
-            {
-                "valid_analysed_area_km2": 0.0,
-                "valid_analysed_cells": 0,
-                "valid_analysed_equivalent_cells": 0.0,
-                "portfolio": [],
-                "leading_action_code": None,
-                "leading_action_label": None,
-                "modal_agreement": {},
-                "action_metrics": {},
-                "target4": {},
-            }
-        )
-        return row
-
     rr, cc = weights.rows, weights.cols
     fractions = weights.fractions.astype(np.float64)
     available = arrays["available_member_count"][rr, cc]
     analysed = np.isfinite(available) & (available > 0) & (fractions > 0)
-    valid_weight = np.where(analysed, fractions, 0.0)
-    valid_fraction_sum = float(np.sum(valid_weight))
-    valid_area = valid_fraction_sum * cell_area_km2
-    row["valid_analysed_area_km2"] = rounded(valid_area, 2)
-    row["valid_analysed_cells"] = int(np.count_nonzero(analysed))
-    row["valid_analysed_equivalent_cells"] = rounded(valid_fraction_sum, 3)
+    area_weights = np.where(analysed, fractions, 0.0)
+    equivalent_cells = float(np.sum(area_weights))
+    record["valid_analysed_area_km2"] = rounded(equivalent_cells * cell_area_km2, 2)
+    record["valid_analysed_cells"] = int(np.count_nonzero(analysed))
+    record["valid_analysed_equivalent_cells"] = rounded(equivalent_cells, 3)
 
     modal = arrays["modal_priority"][rr, cc]
-    portfolio = []
-    denominator = float(np.sum(valid_weight[np.isfinite(modal)]))
-    shares = {}
+    modal_denominator = float(np.sum(area_weights[np.isfinite(modal)]))
+    modal_shares: dict[int, float] = {}
+    modal_portfolio = []
     for code in ALL_PRIMARY_CODES:
-        numerator = float(np.sum(valid_weight[np.isclose(modal, code, equal_nan=False)]))
-        share = 100.0 * numerator / denominator if denominator > 0 else 0.0
-        shares[code] = share
-        portfolio.append(
+        equivalent = float(np.sum(area_weights[np.isclose(modal, code, rtol=0.0, atol=1.0e-6)]))
+        share = 100.0 * equivalent / modal_denominator if modal_denominator > 0 else 0.0
+        modal_shares[code] = share
+        modal_portfolio.append(
             {
                 "code": code,
                 "label": ACTION_LABELS[code],
-                "area_km2": rounded(numerator * cell_area_km2, 2),
+                "area_km2": rounded(equivalent * cell_area_km2, 2),
                 "area_percent": rounded(share, 4),
             }
         )
-    portfolio.sort(key=lambda item: (-item["area_percent"], str(item["code"])))
-    row["portfolio"] = portfolio
-    row["code0_area_percent"] = rounded(shares[0], 4)
-    row["tie_area_percent"] = rounded(shares[97], 4)
-
-    action_shares = {code: shares[code] for code in ACTION_CODES}
-    leading = max(action_shares, key=action_shares.get) if denominator > 0 else None
-    row["leading_action_code"] = leading
-    row["leading_action_label"] = ACTION_LABELS[leading] if leading is not None else None
-    row["leading_action_modal_area_percent"] = (
-        rounded(action_shares[leading], 4) if leading is not None else None
-    )
+    modal_portfolio.sort(key=lambda item: (-item["area_percent"], item["code"]))
+    record["modal_portfolio"] = modal_portfolio
+    # Backward-compatible alias for the older front end.
+    record["portfolio"] = modal_portfolio
+    record["code0_modal_area_percent"] = rounded(modal_shares[0], 4)
+    record["tie_modal_area_percent"] = rounded(modal_shares[97], 4)
 
     agreement = arrays["modal_agreement"][rr, cc]
     agreement_weights = np.where(analysed & np.isfinite(agreement), fractions, 0.0)
     class_summaries = []
-    class_denominator = float(np.sum(agreement_weights))
+    class_total = float(np.sum(agreement_weights))
     for key, label, minimum, maximum, colour in AGREEMENT_CLASSES:
-        in_class = (
-            np.isfinite(agreement)
-            & (agreement >= minimum)
-            & (agreement < maximum)
-        )
-        class_weight = float(np.sum(agreement_weights[in_class]))
+        in_class = np.isfinite(agreement) & (agreement >= minimum) & (agreement < maximum)
+        value = float(np.sum(agreement_weights[in_class]))
         class_summaries.append(
             {
                 "key": key,
                 "label": label,
                 "colour": colour,
-                "area_percent": rounded(
-                    100.0 * class_weight / class_denominator
-                    if class_denominator > 0
-                    else 0.0,
-                    4,
-                ),
+                "area_percent": rounded(100.0 * value / class_total if class_total else 0.0, 4),
             }
         )
-    dominant_class = max(class_summaries, key=lambda item: item["area_percent"])
-    row["modal_agreement"] = {
+    dominant = max(class_summaries, key=lambda item: item["area_percent"])
+    record["modal_agreement"] = {
         "mean_percent": rounded(weighted_mean(agreement, agreement_weights), 4),
         "p25_percent": rounded(weighted_quantile(agreement, agreement_weights, 0.25), 4),
         "median_percent": rounded(weighted_quantile(agreement, agreement_weights, 0.50), 4),
         "p75_percent": rounded(weighted_quantile(agreement, agreement_weights, 0.75), 4),
-        "dominant_class": dominant_class["key"] if class_denominator > 0 else None,
+        "dominant_class": dominant["key"] if class_total else None,
         "classes": class_summaries,
     }
 
-    action_metrics = {}
-    for code in ACTION_CODES:
-        selection = arrays[f"selection_{code}"][rr, cc]
-        score = arrays[f"calibrated_score_{code}"][rr, cc]
+    allocations: dict[str, dict] = {}
+    for code in ALL_PRIMARY_CODES:
+        allocation = weighted_mean(arrays[f"selection_{code}"][rr, cc], area_weights)
+        allocations[str(code)] = {
+            "code": code,
+            "label": ACTION_LABELS[code],
+            "area_percent": rounded(allocation, 4),
+            "expected_area_km2": rounded(
+                equivalent_cells * cell_area_km2 * allocation / 100.0
+                if allocation is not None
+                else None,
+                2,
+            ),
+        }
+    record["ensemble_weighted_allocations"] = allocations
+    allocation_sum = sum(
+        item["area_percent"] for item in allocations.values() if item["area_percent"] is not None
+    )
+    record["ensemble_weighted_allocation_sum_percent"] = rounded(allocation_sum, 4)
+
+    action_metrics: dict[str, dict] = {}
+    for code in MANAGEMENT_ACTION_CODES:
+        allocation = allocations[str(code)]["area_percent"]
+        score = weighted_mean(arrays[f"calibrated_score_{code}"][rr, cc], area_weights)
         action_metrics[str(code)] = {
             "code": code,
             "label": ACTION_LABELS[code],
-            "modal_area_percent": rounded(shares[code], 4),
-            "mean_selection_percent": rounded(
-                weighted_mean(selection, np.where(analysed, fractions, 0.0)), 4
-            ),
-            "mean_calibrated_score": rounded(
-                weighted_mean(score, np.where(analysed, fractions, 0.0)), 4
-            ),
+            "modal_area_percent": rounded(modal_shares[code], 4),
+            "ensemble_weighted_allocation_percent": allocation,
+            "mean_selection_percent": allocation,
+            "mean_calibrated_score": rounded(score, 4),
+            "expected_allocated_area_km2": allocations[str(code)]["expected_area_km2"],
         }
-    row["action_metrics"] = action_metrics
-    selection_leader = max(
-        ACTION_CODES,
-        key=lambda code: action_metrics[str(code)]["mean_selection_percent"]
-        if action_metrics[str(code)]["mean_selection_percent"] is not None
-        else -1,
+    record["action_metrics"] = action_metrics
+    if equivalent_cells > 0:
+        modal_leader = max(MANAGEMENT_ACTION_CODES, key=lambda code: modal_shares[code])
+        allocation_leader = max(
+            MANAGEMENT_ACTION_CODES,
+            key=lambda code: action_metrics[str(code)]["ensemble_weighted_allocation_percent"]
+            if action_metrics[str(code)]["ensemble_weighted_allocation_percent"] is not None
+            else -1,
+        )
+    else:
+        modal_leader = allocation_leader = None
+    record["leading_action_code"] = modal_leader
+    record["leading_action_label"] = ACTION_LABELS[modal_leader] if modal_leader is not None else None
+    record["leading_action_modal_area_percent"] = (
+        rounded(modal_shares[modal_leader], 4) if modal_leader is not None else None
     )
-    row["leading_selection_action_code"] = selection_leader
-    row["leading_selection_action_label"] = ACTION_LABELS[selection_leader]
+    record["leading_selection_action_code"] = allocation_leader
+    record["leading_selection_action_label"] = (
+        ACTION_LABELS[allocation_leader] if allocation_leader is not None else None
+    )
 
-    diagnostics = {}
+    target4_score = arrays["target4_calibrated_score"][rr, cc]
+    t4 = {
+        "label": TARGET4_LABEL,
+        "competes_with_actions": False,
+        "co_prioritisation_mode": "continuous_only",
+        "mean_calibrated_score": rounded(weighted_mean(target4_score, area_weights), 4),
+        "p25_calibrated_score": rounded(weighted_quantile(target4_score, area_weights, 0.25), 4),
+        "median_calibrated_score": rounded(weighted_quantile(target4_score, area_weights, 0.50), 4),
+        "p75_calibrated_score": rounded(weighted_quantile(target4_score, area_weights, 0.75), 4),
+    }
     for metric in TARGET4_DIAGNOSTICS:
-        values = arrays[metric][rr, cc]
-        diagnostics[metric] = rounded(
-            weighted_mean(values, np.where(analysed, fractions, 0.0)), 4
-        )
-    t4 = action_metrics["4"]
-    row["target4"] = {
-        "modal_area_percent": t4["modal_area_percent"],
-        "mean_selection_percent": t4["mean_selection_percent"],
-        "mean_calibrated_score": t4["mean_calibrated_score"],
-        **diagnostics,
-    }
-    return row
+        t4[metric] = rounded(weighted_mean(arrays[metric][rr, cc], area_weights), 4)
+    record["target4"] = t4
 
-
-def load_group_arrays(folder: Path, grid: GridDefinition) -> dict[str, np.ndarray]:
-    paths = {
-        "modal_priority": folder / "kmgbf_modal_priority.tif",
-        "modal_agreement": folder / "kmgbf_modal_priority_agreement_percent.tif",
-        "available_member_count": folder / "available_member_count.tif",
-    }
-    for code in ACTION_CODES:
-        paths[f"selection_{code}"] = folder / f"policy_selection_percent_code{code}.tif"
-        paths[f"calibrated_score_{code}"] = (
-            folder / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif"
+    # Reconstruct country-level continuous T4 signal accounting.  The per-cell
+    # allocation map is a ratio; the Target 4 mean and valid-member count recover
+    # its denominator so national shares are ratios of weighted signal totals,
+    # not unweighted averages of cell-level percentages.
+    t4_valid_count = arrays["target4_valid_member_count"][rr, cc]
+    total_t4_signal_cell = np.where(
+        np.isfinite(target4_score) & np.isfinite(t4_valid_count),
+        np.clip(target4_score, 0, None) * np.clip(t4_valid_count, 0, None),
+        0.0,
+    )
+    country_total_t4_signal = float(np.sum(area_weights * total_t4_signal_cell))
+    coprioritisation: dict[str, dict] = {}
+    allocated_t4_signal = 0.0
+    for code in MANAGEMENT_ACTION_CODES:
+        allocation_map = arrays[f"coprior_t4_signal_allocation_{code}"][rr, cc]
+        action_t4_signal_cell = total_t4_signal_cell * np.where(
+            np.isfinite(allocation_map), np.clip(allocation_map, 0, 100) / 100.0, 0.0
         )
-    for metric, definition in TARGET4_DIAGNOSTICS.items():
-        paths[metric] = folder / definition["file"]
-    return {name: read_array(path, grid) for name, path in paths.items()}
+        country_action_t4_signal = float(np.sum(area_weights * action_t4_signal_cell))
+        allocated_t4_signal += country_action_t4_signal
+        mean_map = arrays[f"coprior_mean_t4_action_{code}"][rr, cc]
+        selected_t4_count_cell = np.divide(
+            action_t4_signal_cell,
+            mean_map,
+            out=np.zeros_like(action_t4_signal_cell, dtype=np.float64),
+            where=np.isfinite(mean_map) & (mean_map > 0),
+        )
+        country_selected_t4_count = float(np.sum(area_weights * selected_t4_count_cell))
+        mean_t4 = (
+            country_action_t4_signal / country_selected_t4_count
+            if country_selected_t4_count > 0
+            else None
+        )
+        signal_allocation = (
+            100.0 * country_action_t4_signal / country_total_t4_signal
+            if country_total_t4_signal > 0
+            else None
+        )
+        coprioritisation[str(code)] = {
+            "code": code,
+            "label": ACTION_LABELS[code],
+            "mean_target4_score_within_selected_action": rounded(mean_t4, 4),
+            "target4_weighted_action_allocation_percent": rounded(signal_allocation, 4),
+            "mean_score_denominator": (
+                "Exact-area-weighted eligible member-cell observations selecting "
+                "this action as the unique winner."
+            ),
+            "allocation_denominator": (
+                "Total exact-area-weighted modelled T4 priority signal across all "
+                "T4-valid member-cell observations in the country."
+            ),
+            "interpretation": "spatial_association_and_allocation_not_causal_effectiveness",
+        }
+    record["coprioritisation"] = coprioritisation
+    record["target4_signal_allocated_to_actions_percent"] = rounded(
+        ratio_percent(allocated_t4_signal, country_total_t4_signal), 4
+    )
+    record["target4_signal_unassigned_percent"] = rounded(
+        max(0.0, 100.0 - record["target4_signal_allocated_to_actions_percent"])
+        if record["target4_signal_allocated_to_actions_percent"] is not None
+        else None,
+        4,
+    )
+    record["target4_signal_unassigned_definition"] = (
+        "Modelled T4 priority signal with code 0, code 97, or no valid action "
+        "selection; retained in the total-signal denominator but not allocated "
+        "to any of the eight actions."
+    )
+
+    valid_share_items = [
+        item
+        for item in coprioritisation.values()
+        if item["target4_weighted_action_allocation_percent"] is not None
+    ]
+    valid_intensity_items = [
+        item
+        for item in coprioritisation.values()
+        if item["mean_target4_score_within_selected_action"] is not None
+    ]
+    top_share = max(
+        valid_share_items,
+        key=lambda item: item["target4_weighted_action_allocation_percent"],
+        default=None,
+    )
+    top_intensity = max(
+        valid_intensity_items,
+        key=lambda item: item["mean_target4_score_within_selected_action"],
+        default=None,
+    )
+    # These precomputed values make the scenario-by-radius table auditable: every
+    # cell comes from one country/SSP/radius record, never from a pooled average.
+    record["comparison_metrics"] = {
+        "largest_t4_priority_share_action_code": top_share["code"] if top_share else None,
+        "largest_t4_priority_share_action_label": top_share["label"] if top_share else None,
+        "largest_t4_priority_share_percent": (
+            top_share["target4_weighted_action_allocation_percent"] if top_share else None
+        ),
+        "highest_mean_t4_priority_action_code": top_intensity["code"] if top_intensity else None,
+        "highest_mean_t4_priority_action_label": top_intensity["label"] if top_intensity else None,
+        "highest_mean_t4_priority_score": (
+            top_intensity["mean_target4_score_within_selected_action"]
+            if top_intensity
+            else None
+        ),
+    }
+    return record
 
 
 def write_country_outputs(
     root: Path,
     countries: list[Country],
     country_dir: Path,
-    supersample: int,
+    analytical_boundary: Path,
+    display_simplify_meters: float,
 ) -> dict:
     reference_path = root / f"{SSPS[0]}_rad{RADII[0]}" / "kmgbf_modal_priority.tif"
     grid = grid_definition(reference_path)
-    if supersample < 1 or supersample > 32:
-        raise ValueError("--supersample must be between 1 and 32")
-
     with rasterio.open(reference_path) as reference:
         weights = {
-            country.iso3: fractional_country_weights(reference, country, supersample)
+            country.key: exact_country_weights(reference, country)
             for country in countries
         }
-    determinant = abs(
-        grid.transform.a * grid.transform.e - grid.transform.b * grid.transform.d
-    )
+    determinant = abs(grid.transform.a * grid.transform.e - grid.transform.b * grid.transform.d)
     cell_area_km2 = determinant / 1_000_000.0
-
-    records_by_iso: dict[str, list[dict]] = {country.iso3: [] for country in countries}
+    records_by_iso: dict[str, list[dict]] = {country.key: [] for country in countries}
     all_records: list[dict] = []
     for ssp in SSPS:
         for radius in RADII:
             print(f"SUMMARISE COUNTRIES {ssp} rad{radius}")
-            folder = root / f"{ssp}_rad{radius}"
-            arrays = load_group_arrays(folder, grid)
+            arrays = load_group_arrays(root / f"{ssp}_rad{radius}", grid)
             for country in countries:
                 record = summarise_country(
                     country,
-                    weights[country.iso3],
+                    weights[country.key],
                     arrays,
                     ssp,
                     radius,
                     cell_area_km2,
                 )
-                records_by_iso[country.iso3].append(record)
+                records_by_iso[country.key].append(record)
                 all_records.append(record)
             arrays.clear()
 
-    by_iso_dir = country_dir / "by_iso"
-    by_iso_dir.mkdir(parents=True, exist_ok=True)
+    by_iso = country_dir / "by_iso"
+    by_iso.mkdir(parents=True, exist_ok=True)
     for country in countries:
-        payload = {
-            "schemaVersion": SCHEMA_VERSION,
-            "country": country.properties,
-            "records": records_by_iso[country.iso3],
-        }
-        (by_iso_dir / f"{country.iso3}.json").write_text(
-            json.dumps(payload, cls=NumpyJSONEncoder, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
+        write_json(
+            by_iso / f"{country.key}.json",
+            {
+                "schemaVersion": SCHEMA_VERSION,
+                "country": country.properties,
+                "records": records_by_iso[country.key],
+            },
+            compact=True,
         )
-
     index = [
         {
             **country.properties,
-            "stats": f"country_stats/by_iso/{country.iso3}.json",
-            "record_count": len(records_by_iso[country.iso3]),
+            "stats": f"country_stats/by_iso/{country.key}.json",
+            "record_count": len(records_by_iso[country.key]),
         }
         for country in countries
     ]
-    (country_dir / "country_index.json").write_text(
-        json.dumps(
-            {
-                "schemaVersion": SCHEMA_VERSION,
-                "countries": index,
-                "defaultCountry": "KEN" if "KEN" in records_by_iso else countries[0].iso3,
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
+    write_json(
+        country_dir / "country_index.json",
+        {
+            "schemaVersion": SCHEMA_VERSION,
+            "countries": index,
+            "defaultCountry": "KEN" if "KEN" in records_by_iso else countries[0].key,
+        },
     )
 
-    csv_path = country_dir / "all_country_statistics.csv"
-    fieldnames = list(COUNTRY_FIELDS) + [
+    fieldnames = ["WEB_ID", "ADM0_A3", *COUNTRY_FIELDS] + [
         "ssp",
         "ssp_label",
         "radius",
@@ -893,44 +1113,85 @@ def write_country_outputs(
         "leading_action_modal_area_percent",
         "leading_selection_action_code",
         "leading_selection_action_label",
-        "code0_area_percent",
-        "tie_area_percent",
+        "ensemble_weighted_allocation_sum_percent",
         "modal_agreement_mean_percent",
         "modal_agreement_median_percent",
+        "code0_modal_area_percent",
+        "tie_modal_area_percent",
+        "code0_ensemble_weighted_allocation_percent",
+        "tie_ensemble_weighted_allocation_percent",
+        "target4_mean_calibrated_score",
+        "target4_median_calibrated_score",
+        "target4_signal_allocated_to_actions_percent",
+        "target4_signal_unassigned_percent",
+        "largest_t4_priority_share_action_code",
+        "largest_t4_priority_share_action_label",
+        "largest_t4_priority_share_percent",
+        "highest_mean_t4_priority_action_code",
+        "highest_mean_t4_priority_action_label",
+        "highest_mean_t4_priority_score",
     ]
-    for code in ACTION_CODES:
+    for code in MANAGEMENT_ACTION_CODES:
         fieldnames.extend(
             [
                 f"code{code}_modal_area_percent",
-                f"code{code}_mean_selection_percent",
+                f"code{code}_ensemble_weighted_allocation_percent",
+                f"code{code}_expected_allocated_area_km2",
                 f"code{code}_mean_calibrated_score",
+                f"code{code}_mean_t4_score_within_selected_action",
+                f"code{code}_t4_weighted_action_allocation_percent",
             ]
         )
     fieldnames.extend(TARGET4_DIAGNOSTICS)
     for key, *_ in AGREEMENT_CLASSES:
         fieldnames.append(f"agreement_class_{key}_area_percent")
 
-    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+    with (country_dir / "all_country_statistics.csv").open(
+        "w", encoding="utf-8", newline=""
+    ) as handle:
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         for record in all_records:
-            flat = {field: record.get(field) for field in COUNTRY_FIELDS}
+            flat = {
+                field: record.get(field)
+                for field in ["WEB_ID", "ADM0_A3", *COUNTRY_FIELDS]
+            }
             for field in fieldnames:
                 if field in record and not isinstance(record[field], (dict, list)):
                     flat[field] = record[field]
-            flat["modal_agreement_mean_percent"] = record["modal_agreement"].get("mean_percent")
-            flat["modal_agreement_median_percent"] = record["modal_agreement"].get("median_percent")
-            for code in ACTION_CODES:
-                metrics = record["action_metrics"].get(str(code), {})
-                for metric in (
-                    "modal_area_percent",
-                    "mean_selection_percent",
-                    "mean_calibrated_score",
-                ):
-                    flat[f"code{code}_{metric}"] = metrics.get(metric)
+            agreement = record.get("modal_agreement", {})
+            flat["modal_agreement_mean_percent"] = agreement.get("mean_percent")
+            flat["modal_agreement_median_percent"] = agreement.get("median_percent")
+            allocations = record.get("ensemble_weighted_allocations", {})
+            flat["code0_ensemble_weighted_allocation_percent"] = allocations.get("0", {}).get("area_percent")
+            flat["tie_ensemble_weighted_allocation_percent"] = allocations.get("97", {}).get("area_percent")
+            for code in MANAGEMENT_ACTION_CODES:
+                metrics = record.get("action_metrics", {}).get(str(code), {})
+                coprior = record.get("coprioritisation", {}).get(str(code), {})
+                flat[f"code{code}_modal_area_percent"] = metrics.get("modal_area_percent")
+                flat[f"code{code}_ensemble_weighted_allocation_percent"] = metrics.get("ensemble_weighted_allocation_percent")
+                flat[f"code{code}_expected_allocated_area_km2"] = metrics.get("expected_allocated_area_km2")
+                flat[f"code{code}_mean_calibrated_score"] = metrics.get("mean_calibrated_score")
+                flat[f"code{code}_mean_t4_score_within_selected_action"] = coprior.get("mean_target4_score_within_selected_action")
+                flat[f"code{code}_t4_weighted_action_allocation_percent"] = coprior.get("target4_weighted_action_allocation_percent")
+            t4 = record.get("target4", {})
+            flat["target4_mean_calibrated_score"] = t4.get("mean_calibrated_score")
+            flat["target4_median_calibrated_score"] = t4.get("median_calibrated_score")
+            flat["target4_signal_allocated_to_actions_percent"] = record.get("target4_signal_allocated_to_actions_percent")
+            flat["target4_signal_unassigned_percent"] = record.get("target4_signal_unassigned_percent")
+            comparison = record.get("comparison_metrics", {})
+            for field in (
+                "largest_t4_priority_share_action_code",
+                "largest_t4_priority_share_action_label",
+                "largest_t4_priority_share_percent",
+                "highest_mean_t4_priority_action_code",
+                "highest_mean_t4_priority_action_label",
+                "highest_mean_t4_priority_score",
+            ):
+                flat[field] = comparison.get(field)
             for metric in TARGET4_DIAGNOSTICS:
-                flat[metric] = record["target4"].get(metric)
-            for item in record["modal_agreement"].get("classes", []):
+                flat[metric] = t4.get(metric)
+            for item in agreement.get("classes", []):
                 flat[f"agreement_class_{item['key']}_area_percent"] = item["area_percent"]
             writer.writerow(flat)
 
@@ -940,18 +1201,45 @@ def write_country_outputs(
         "countryCount": len(countries),
         "groupsPerCountry": len(SSPS) * len(RADII),
         "projection": "EPSG:8857 Equal Earth",
-        "areaWeighting": (
-            f"Fractional raster-cell coverage estimated with {supersample}×{supersample} "
-            "sub-cell sampling in the equal-area EPSG:8857 projection."
-        ),
         "cellAreaKm2": cell_area_km2,
+        "analyticalBoundary": analytical_boundary.name,
+        "analyticalBoundarySha256": file_sha256(analytical_boundary),
+        "analyticalBoundaryFeatureCount": len(countries),
+        "analyticalBoundaryScale": "Natural Earth 1:10m Admin-0 Countries",
+        "displayBoundary": DISPLAY_BOUNDARY_FILENAME,
+        "displaySimplificationMeters": display_simplify_meters,
+        "coPrioritisationMode": "continuous_only",
+        "areaWeighting": (
+            "Exact Equal Earth polygon-intersection area between each 50-km grid "
+            "cell and the validated Natural Earth 1:10m country geometry; no "
+            "supersampling or centre-point approximation."
+        ),
+        "modalAreaInterpretation": (
+            "Fraction of analysed national area assigned to each modal eight-action class."
+        ),
+        "ensembleWeightedAllocationInterpretation": (
+            "Country-area-weighted mean of cell-level member-selection percentages. "
+            "It represents expected allocated area across equally weighted ensemble members."
+        ),
         "agreementInterpretation": (
-            "Percentage of available ensemble members supporting the modal result; "
+            "Percentage of available ensemble members supporting the modal management action; "
             "an ensemble summary, not a probability."
         ),
-        "selectionInterpretation": (
-            "Percentage of available ensemble members selecting an action; an "
-            "ensemble summary, not a probability."
+        "target4Interpretation": (
+            "Cross-cutting threatened-species conservation importance; Target 4 does not "
+            "compete in the eight-action winner selection."
+        ),
+        "coprioritisationInterpretation": (
+            "Continuous co-prioritisation reports two spatial summaries, not causal "
+            "effectiveness or realised species recovery. First, mean calibrated Target 4 "
+            "intensity is the area-weighted modelled T4 signal divided by the area-weighted "
+            "eligible member-cell observations selecting an action as unique winner. Second, "
+            "T4 national coverage is the action-associated modelled T4 signal divided by "
+            "total modelled T4 signal across all T4-valid member-cell observations in the "
+            "country. Signal associated with code 0, code 97, or no valid action selection "
+            "remains unallocated, so the eight action shares can sum to less than 100 percent. "
+            "It is not physical land coverage or conservation effectiveness. No Target 4 "
+            "threshold is used."
         ),
         "agreementClasses": [
             {
@@ -966,77 +1254,102 @@ def write_country_outputs(
         "csv": "country_stats/all_country_statistics.csv",
         "index": "country_stats/country_index.json",
     }
-    (country_dir / "metadata.json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    write_json(country_dir / "metadata.json", metadata)
     return metadata
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse_args(argv)
-    analysis_root = args.analysis_root.expanduser().resolve()
-    country_path = args.countries.expanduser().resolve()
+    root = args.analysis_root.expanduser().resolve()
+    countries_path = args.countries.expanduser().resolve()
     docs = args.docs.expanduser().resolve()
-    if not analysis_root.is_dir():
-        raise FileNotFoundError(analysis_root)
+    if not root.is_dir():
+        raise FileNotFoundError(root)
+    # Read the GeoJSON before touching output directories.  This also makes the
+    # safe same-path case work when the canonical boundary already lives in docs.
+    collection, countries = load_countries(
+        countries_path, args.expected_country_features
+    )
+    display_collection = build_display_collection(
+        collection, countries, args.display_simplify_meters
+    )
+    identity = validate_analysis_identity(root)
 
+    docs.mkdir(parents=True, exist_ok=True)
     data_dir = docs / "data"
     png_dir = docs / "data_png"
-    boundary_dir = docs / "data_boundaries"
     country_dir = docs / "country_stats"
-    docs.mkdir(parents=True, exist_ok=True)
-    for directory in (data_dir, png_dir, boundary_dir, country_dir):
-        if directory.exists():
-            shutil.rmtree(directory)
-        directory.mkdir(parents=True, exist_ok=True)
+    boundary_dir = docs / "data_boundaries"
+    reset_directory(data_dir)
+    reset_directory(png_dir)
+    reset_directory(country_dir)
+    boundary_dir.mkdir(parents=True, exist_ok=True)
+    # The validated analytical input may itself live in this directory. Never
+    # delete, rewrite, or rename it. Only the distinct browser-display derivative
+    # is generated here.
+    display_boundary_path = boundary_dir / DISPLAY_BOUNDARY_FILENAME
+    if display_boundary_path.resolve() == countries_path:
+        raise ValueError("Display boundary path must differ from analytical input")
+    write_json(display_boundary_path, display_collection, compact=True)
 
-    identity = validate_analysis_identity(analysis_root)
-    collection, countries = load_countries(country_path)
-    boundary_output = boundary_dir / BOUNDARY_FILENAME
-    boundary_output.write_text(
-        json.dumps(collection, ensure_ascii=False, separators=(",", ":")),
-        encoding="utf-8",
-    )
-
-    layers = build_layers(analysis_root, data_dir, use_cog=not args.no_cog)
+    layers = build_layers(root, data_dir, not args.no_cog)
     country_metadata = write_country_outputs(
-        analysis_root, countries, country_dir, args.supersample
+        root,
+        countries,
+        country_dir,
+        countries_path,
+        args.display_simplify_meters,
     )
     catalogue = {
         "schemaVersion": SCHEMA_VERSION,
-        "title": "Global KM-GBF strategic action priorities · Target 4 v2",
+        "title": "Global KM-GBF management priorities with cross-cutting Target 4",
         "projection": "EPSG:8857",
+        "framework": "eight_management_actions_plus_cross_cutting_target4",
+        "managementActionCodes": list(MANAGEMENT_ACTION_CODES),
         "classes": {str(code): ACTION_LABELS[code] for code in ALL_PRIMARY_CODES},
         "colors": {str(code): ACTION_COLORS[code] for code in ALL_PRIMARY_CODES},
+        "target4CrossCutting": {
+            "code": 4,
+            "label": TARGET4_LABEL,
+            "color": TARGET4_COLOR,
+            "competes": False,
+            "coPrioritisationMode": "continuous_only",
+        },
         "sspLabels": SSP_LABELS,
         "radiusLabels": {str(radius): label for radius, label in RADIUS_LABELS.items()},
         "agreementClasses": country_metadata["agreementClasses"],
-        "countryBoundaries": f"data_boundaries/{BOUNDARY_FILENAME}",
+        "countryBoundaries": f"data_boundaries/{DISPLAY_BOUNDARY_FILENAME}",
+        "countryBoundarySource": {
+            "file": countries_path.name,
+            "scale": "Natural Earth 1:10m Admin-0 Countries",
+            "featureCount": len(countries),
+            "sha256": country_metadata["analyticalBoundarySha256"],
+            "areaMethod": "exact_cell_country_polygon_intersection",
+            "displaySimplificationMeters": args.display_simplify_meters,
+        },
         "countryIndex": country_metadata["index"],
         "countryStatisticsCsv": country_metadata["csv"],
         "countryStatisticsMetadata": "country_stats/metadata.json",
         "interpretation": {
-            "selection": country_metadata["selectionInterpretation"],
+            "modalArea": country_metadata["modalAreaInterpretation"],
+            "ensembleWeightedAllocation": country_metadata[
+                "ensembleWeightedAllocationInterpretation"
+            ],
             "agreement": country_metadata["agreementInterpretation"],
             "calibratedScore": (
-                "Fixed positive-only pooled target-specific empirical percentile. "
-                "Calibrated scores support member-level action comparison."
+                "Frozen positive-only pooled target-specific empirical percentile."
             ),
-            "target4": (
-                "Target 4 combines current extinction-risk-weighted importance, "
-                "projected proportional-decline magnitude and taxonomic breadth."
-            ),
+            "target4": country_metadata["target4Interpretation"],
+            "coprioritisation": country_metadata["coprioritisationInterpretation"],
         },
         **identity,
         "layers": layers,
     }
-    (docs / "catalog.json").write_text(
-        json.dumps(catalogue, cls=NumpyJSONEncoder, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    write_json(docs / "catalog.json", catalogue)
     print(f"WROTE {len(layers)} layers")
     print(f"WROTE {country_metadata['recordCount']} country-group records")
     print(f"CATALOGUE {docs / 'catalog.json'}")
+    print("PRESERVED front-end files and country boundary directory")
 
 
 if __name__ == "__main__":

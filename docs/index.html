@@ -1,20 +1,23 @@
 <!doctype html>
 <html lang="en-GB">
+
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="Interactive nine-action KM-GBF prioritisation viewer with area-weighted national ensemble summaries.">
-  <title>KM-GBF strategic action priorities · Target 4 v2</title>
+  <meta name="description"
+    content="Interactive KM-GBF viewer for eight competing conservation actions and cross-cutting Target 4 importance.">
+  <title>KM-GBF conservation priorities · Target 4</title>
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/ol@v10.6.1/ol.css">
   <link rel="stylesheet" href="styles.css">
 </head>
+
 <body>
   <header class="masthead">
     <div class="brand-block">
-      <span class="eyebrow">KM-GBF · GLOBAL ENSEMBLE ANALYSIS</span>
-      <h1>Strategic action priorities</h1>
-      <p>Nine competing actions on a 50-km Equal Earth grid · calibrated Target 4 v2</p>
+      <span class="eyebrow">KUNMING-MONTREAL GLOBAL BIODIVERSITY FRAMEWORK</span>
+      <h1>Global strategic conservation actions</h1>
+      <p>Ensemble Analysis · 50-km Equal Earth grid · Target 4 co-prioritisation</p>
     </div>
     <div class="header-actions">
       <span class="projection-badge">Equal Earth · EPSG:8857</span>
@@ -61,10 +64,13 @@
       </section>
 
       <section id="legend" class="legend" aria-label="Map legend"></section>
-      <p class="method-note"><strong>Interpretation.</strong> Selection percentages and agreement describe the share of available ensemble members supporting a result. They are ensemble summaries, not probabilities.</p>
+      <p class="method-note"><strong>Interpretation.</strong> Selection and agreement are ensemble-member shares,
+        representing the robustness of selecting a conservation action as the leading action. Target 4 is continuous and
+        cross-cutting. National statistics are based on contry extent
+        at 1:10m resolution.</p>
     </aside>
 
-    <section class="map-panel" aria-label="Interactive priority map">
+    <section class="map-panel" aria-label="Interactive KM-GBF map">
       <div id="map" class="map"></div>
       <div class="map-hint">Click a country for its national briefing</div>
     </section>
@@ -73,7 +79,8 @@
       <div class="empty-country">
         <span class="eyebrow">NATIONAL BRIEFING</span>
         <h2>Select a country</h2>
-        <p>Use search or click the map to compare action portfolios, ensemble agreement and Target 4 diagnostics across all scenarios and connectivity radii.</p>
+        <p>Use search or click the map to compare the eight-action portfolio, ensemble agreement, Target 4 importance
+          and action–Target 4 co-prioritisation.</p>
       </div>
     </aside>
   </main>
@@ -82,4 +89,5 @@
   <script src="https://cdn.jsdelivr.net/npm/proj4@2.19.10/dist/proj4.js"></script>
   <script src="app.js"></script>
 </body>
+
 </html>

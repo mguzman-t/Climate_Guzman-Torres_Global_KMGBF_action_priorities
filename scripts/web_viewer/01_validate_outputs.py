@@ -25,9 +25,8 @@ The validator checks:
     consistent in the calibration manifest.
 15. Optional member GeoTIFFs agree with the calibrated member archive.
 
-This validator does not require source diagnostics that were merely preserved
-from the earlier workflow because their presence depends on --preserve-mode.
-Such diagnostics can be added to OPTIONAL_PRESERVED_PRODUCTS if required.
+The four Target 4 v2 national-interpretation diagnostics are required. Other
+source diagnostics remain optional because their presence depends on preserve mode.
 """
 
 from __future__ import annotations
@@ -46,13 +45,14 @@ import rasterio
 # Fixed scientific identifiers
 # -----------------------------------------------------------------------------
 
-POLICY_CODES = (1, 21, 8, 10, 31, 32, 33, 34)
-ALL_PRIMARY_CODES = (0, 1, 21, 8, 10, 31, 32, 33, 34, 97)
+POLICY_CODES = (1, 21, 4, 8, 10, 31, 32, 33, 34)
+ALL_PRIMARY_CODES = (0, 1, 21, 4, 8, 10, 31, 32, 33, 34, 97)
 
 POLICY_LABELS = {
     0: "No positive action",
     1: "T1 spatial planning",
     21: "T2 restoration",
+    4: "T4 species recovery and projected decline",
     8: "T8 climate adaptation",
     10: "T10 production landscapes",
     31: "T31 maintain diffuse landscapes",
@@ -67,11 +67,12 @@ RADII = (6, 14, 20)
 
 ANALYSIS_ROOT = Path(
     "/capacity/occr_davin/mguzman/P1/Connectivity/approach2/"
-    "kmgbf_memberwise_t_calibration_positive_180"
+    "kmgbf_memberwise_filtered_t4_v2_calibrated_180"
 )
 
 EXPECTED_MEMBER_COUNT = 180
-EXPECTED_CALIBRATION_VERSION = 2
+EXPECTED_CALIBRATION_VERSION = 4
+EXPECTED_SCORER_VERSION = "filtered_t4_proportional_decline_v2"
 
 EXPECTED_CALIBRATION_METHOD = (
     "exact positive-only pooled target-specific empirical mid-rank ECDF"
@@ -99,9 +100,15 @@ REQUIRED_GROUP_FILES = (
     "raw_archive_source.txt",
 )
 
-# These are expected only if they were present in the source group and the
-# calibrated run used a preserve mode other than "none". They are therefore
-# reported but not treated as unconditional failures.
+# These v2 Target 4 diagnostics are required by the country viewer and must be
+# preserved from the scorer output during calibration.
+REQUIRED_TARGET4_DIAGNOSTICS = (
+    "target4_current_importance_ensemble_mean_0_100.tif",
+    "target4_decline_magnitude_ensemble_mean_0_100.tif",
+    "target4_decline_breadth_ensemble_mean_0_100.tif",
+    "target4_raw_score_ensemble_mean_0_100.tif",
+)
+
 OPTIONAL_PRESERVED_PRODUCTS = (
     "connectivity_impeded_agreement_percent.tif",
     "connectivity_diffuse_agreement_percent.tif",
@@ -266,7 +273,7 @@ def scalar_int(value: np.ndarray) -> int:
 
 def expected_group_files() -> list[str]:
     """Construct all unconditional group-level output filenames."""
-    files = list(REQUIRED_GROUP_FILES)
+    files = list(REQUIRED_GROUP_FILES) + list(REQUIRED_TARGET4_DIAGNOSTICS)
 
     for code in POLICY_CODES:
         files.extend(
@@ -409,6 +416,26 @@ def validate_calibration(
 
     version = manifest.get("calibration_version")
     method = manifest.get("method")
+    scorer_version = manifest.get("expected_scorer_version")
+
+    if scorer_version != EXPECTED_SCORER_VERSION:
+        add_failure(
+            failures,
+            f"{manifest_path}: expected_scorer_version {scorer_version!r} != "
+            f"{EXPECTED_SCORER_VERSION!r}",
+        )
+
+    if tuple(manifest.get("policy_codes", ())) != POLICY_CODES:
+        add_failure(
+            failures,
+            f"{manifest_path}: policy_codes do not match {POLICY_CODES}",
+        )
+
+    if manifest.get("calibration_rebuilt_for_target4_proportional_decline_v2") is not True:
+        add_failure(
+            failures,
+            f"{manifest_path}: v2 Target 4 rebuild flag is not true",
+        )
 
     print(f"  version: {version}")
     print(f"  method: {method}")
@@ -702,6 +729,18 @@ def validate_metadata(
             failures,
             f"{path}: no_positive_action_code is not 0",
         )
+
+    if metadata.get("target4_policy_code") != 4:
+        add_failure(failures, f"{path}: target4_policy_code is not 4")
+
+    if metadata.get("competing_action_count") != len(POLICY_CODES):
+        add_failure(
+            failures,
+            f"{path}: competing_action_count is not {len(POLICY_CODES)}",
+        )
+
+    if metadata.get("calibration_rebuilt_for_target4_proportional_decline_v2") is not True:
+        add_failure(failures, f"{path}: v2 Target 4 rebuild flag is not true")
 
     return metadata
 
@@ -1222,6 +1261,11 @@ def validate_group(
 
     for code in POLICY_CODES:
         path = folder / f"policy_mean_raw_common_score_code{code}.tif"
+        if path.is_file():
+            check_range(path, 0.0, 100.0, failures)
+
+    for name in REQUIRED_TARGET4_DIAGNOSTICS:
+        path = folder / name
         if path.is_file():
             check_range(path, 0.0, 100.0, failures)
 

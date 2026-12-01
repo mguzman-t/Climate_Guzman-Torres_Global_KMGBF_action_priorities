@@ -2,7 +2,8 @@
 """
 Recreate and export the 180 taxon-specific member-level connectivity classes.
 
-This script keeps taxon as an ensemble dimension.
+Unlike the pooled workflow (bird and mammal normalised flow averaged before
+classification, 90 members), this script keeps taxon as an ensemble dimension.
 Each taxon-specific flow surface is classified with its own spatial mean/SD:
 
     connectivity_class[member, row, col]
@@ -24,7 +25,8 @@ Member identifiers:
     member_id        taxon__sdm__gcm__lum__curve
     pooled_member_id sdm__gcm__lum__curve   (matches the 90-member archive)
 
-The common valid footprint requires finite values in all 180 surfaces.
+The common valid footprint requires finite values in all 180 surfaces, which
+is identical to the footprint of the pooled 90-member workflow.
 """
 
 import argparse

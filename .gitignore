@@ -48,3 +48,10 @@ docs/catalog.json
 # Python cache
 __pycache__/
 *.pyc
+
+# Local web-viewer build logs and backups
+*.log
+docs/app_before_*.js
+docs_backup_*/
+__pycache__/
+*.pyc

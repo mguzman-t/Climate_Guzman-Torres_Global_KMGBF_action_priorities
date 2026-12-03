@@ -2,9 +2,9 @@
 """Validate eight-action outputs with continuous Target 4 co-prioritisation.
 
 The validator is tied to the threshold-free postprocessor contract. Target 4
-must never occur in management winners. Co-prioritisation is validated only as
+must never occur in conservation winners. Co-prioritisation is validated only as
 continuous mean Target 4 within each selected action and continuous allocation
-of Target 4 signal among the eight selected management actions.
+of Target 4 signal among the eight selected conservation actions.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from config import (
     EXPECTED_CALIBRATION_VERSION,
     EXPECTED_MEMBER_COUNT,
     EXPECTED_SCORER_VERSION,
-    MANAGEMENT_ACTION_CODES,
+    CONSERVATION_ACTION_CODES,
     MEMBERWISE_COPRIORITISATION_CSV,
     MEMBERWISE_COPRIORITISATION_SUMMARY_CSV,
     NODATA_UINT8,
@@ -52,8 +52,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--analysis-root", type=Path, default=ANALYSIS_ROOT)
     parser.add_argument("--ssp", nargs="+", choices=SSPS, default=list(SSPS))
-    parser.add_argument("--radius", nargs="+", type=int, choices=RADII, default=list(RADII))
-    parser.add_argument("--expected-members", type=int, default=EXPECTED_MEMBER_COUNT)
+    parser.add_argument("--radius", nargs="+", type=int,
+                        choices=RADII, default=list(RADII))
+    parser.add_argument("--expected-members", type=int,
+                        default=EXPECTED_MEMBER_COUNT)
     parser.add_argument(
         "--skip-calibration-arrays",
         action="store_true",
@@ -100,7 +102,8 @@ def raster_signature(path: Path) -> tuple:
 def read_raster(path: Path) -> np.ndarray:
     with rasterio.open(path) as source:
         if source.count != 1:
-            raise ValueError(f"{path}: expected one band, found {source.count}")
+            raise ValueError(
+                f"{path}: expected one band, found {source.count}")
         band = source.read(1, masked=True)
     return np.asarray(band.astype("float64").filled(np.nan), dtype=np.float64)
 
@@ -126,11 +129,13 @@ def compare_arrays(
     if np.any(different):
         count = int(np.count_nonzero(different))
         maximum = (
-            float(np.max(np.abs(observed[different_value] - expected[different_value])))
+            float(
+                np.max(np.abs(observed[different_value] - expected[different_value])))
             if np.any(different_value)
             else float("nan")
         )
-        fail(failures, f"{label}: {count} differing cells; max finite error={maximum:.8g}")
+        fail(
+            failures, f"{label}: {count} differing cells; max finite error={maximum:.8g}")
 
 
 def check_range(
@@ -153,7 +158,8 @@ def check_range(
         return
     low, high = float(np.min(finite)), float(np.max(finite))
     if low < minimum - PERCENT_TOLERANCE or high > maximum + PERCENT_TOLERANCE:
-        fail(failures, f"{path}: range [{low:.8g}, {high:.8g}] outside [{minimum}, {maximum}]")
+        fail(
+            failures, f"{path}: range [{low:.8g}, {high:.8g}] outside [{minimum}, {maximum}]")
 
 
 def percentage(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
@@ -192,13 +198,15 @@ def expected_group_files() -> list[str]:
         MEMBERWISE_COPRIORITISATION_CSV,
         MEMBERWISE_COPRIORITISATION_SUMMARY_CSV,
     ]
-    files.extend(definition["file"] for definition in TARGET4_DIAGNOSTICS.values())
+    files.extend(definition["file"]
+                 for definition in TARGET4_DIAGNOSTICS.values())
     files.extend(
         f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif"
-        for code in MANAGEMENT_ACTION_CODES
+        for code in CONSERVATION_ACTION_CODES
     )
-    files.extend(f"policy_selection_percent_code{code}.tif" for code in ALL_PRIMARY_CODES)
-    for code in MANAGEMENT_ACTION_CODES:
+    files.extend(
+        f"policy_selection_percent_code{code}.tif" for code in ALL_PRIMARY_CODES)
+    for code in CONSERVATION_ACTION_CODES:
         files.extend(
             [
                 f"coprioritisation_mean_t4_score_when_action_code{code}.tif",
@@ -223,7 +231,7 @@ def validate_root_manifest(
         return None
     expected = {
         "postprocessing_version": POSTPROCESSING_VERSION,
-        "competing_management_action_codes": list(MANAGEMENT_ACTION_CODES),
+        "competing_conservation_action_codes": list(CONSERVATION_ACTION_CODES),
         "target4_crosscutting_code": TARGET4_CODE,
         "target4_competes": False,
         "coprioritisation_mode": "continuous_only",
@@ -235,8 +243,10 @@ def validate_root_manifest(
     }
     for field, wanted in expected.items():
         if manifest.get(field) != wanted:
-            fail(failures, f"{path}: {field}={manifest.get(field)!r}; expected {wanted!r}")
-    forbidden = {"target4_high_threshold", "target4_high_thresholds", "t4_high_threshold"}
+            fail(
+                failures, f"{path}: {field}={manifest.get(field)!r}; expected {wanted!r}")
+    forbidden = {"target4_high_threshold",
+                 "target4_high_thresholds", "t4_high_threshold"}
     present = sorted(forbidden.intersection(manifest))
     if present:
         fail(failures, f"{path}: threshold fields must be absent: {present}")
@@ -262,7 +272,8 @@ def validate_calibration(root: Path, scan_arrays: bool, failures: list[str]) -> 
     }
     for field, wanted in checks.items():
         if manifest.get(field) != wanted:
-            fail(failures, f"{path}: {field}={manifest.get(field)!r}; expected {wanted!r}")
+            fail(
+                failures, f"{path}: {field}={manifest.get(field)!r}; expected {wanted!r}")
     targets = manifest.get("targets")
     if not isinstance(targets, dict):
         fail(failures, f"{path}: targets must be an object")
@@ -277,7 +288,8 @@ def validate_calibration(root: Path, scan_arrays: bool, failures: list[str]) -> 
         positive = int(record.get("positive_reference_count", -1))
         if eligible <= 0 or zeros < 0 or positive <= 0 or eligible != zeros + positive:
             fail(failures, f"{path}: inconsistent counts for target {code}")
-        reference = root / "calibration" / str(record.get("reference_file", ""))
+        reference = root / "calibration" / \
+            str(record.get("reference_file", ""))
         if not reference.is_file():
             fail(failures, f"Missing {reference}")
             continue
@@ -289,16 +301,19 @@ def validate_calibration(root: Path, scan_arrays: bool, failures: list[str]) -> 
             fail(failures, f"Cannot read {reference}: {error}")
             continue
         if values.ndim != 1 or values.size != positive:
-            fail(failures, f"{reference}: shape/count does not match the manifest")
+            fail(
+                failures, f"{reference}: shape/count does not match the manifest")
             continue
         previous = -np.inf
         for start in range(0, values.size, SORT_CHUNK):
-            block = np.asarray(values[start : start + SORT_CHUNK])
+            block = np.asarray(values[start: start + SORT_CHUNK])
             if not np.all(np.isfinite(block)) or np.any(block <= 0):
-                fail(failures, f"{reference}: non-finite or non-positive values")
+                fail(
+                    failures, f"{reference}: non-finite or non-positive values")
                 break
             if block.size and (float(block[0]) < previous or np.any(block[1:] < block[:-1])):
-                fail(failures, f"{reference}: reference is not sorted ascending")
+                fail(
+                    failures, f"{reference}: reference is not sorted ascending")
                 break
             if block.size:
                 previous = float(block[-1])
@@ -319,8 +334,8 @@ def validate_metadata(
         "member_count": expected_members,
         "source_calibration_version": EXPECTED_CALIBRATION_VERSION,
         "source_calibration_method": EXPECTED_CALIBRATION_METHOD,
-        "competing_management_action_count": len(MANAGEMENT_ACTION_CODES),
-        "management_action_codes": list(MANAGEMENT_ACTION_CODES),
+        "competing_conservation_action_count": len(CONSERVATION_ACTION_CODES),
+        "conservation_action_codes": list(CONSERVATION_ACTION_CODES),
         "target4_crosscutting_code": TARGET4_CODE,
         "target4_competes": False,
         "all_primary_codes": list(ALL_PRIMARY_CODES),
@@ -331,7 +346,8 @@ def validate_metadata(
     }
     for field, wanted in expected.items():
         if metadata.get(field) != wanted:
-            fail(failures, f"{path}: {field}={metadata.get(field)!r}; expected {wanted!r}")
+            fail(
+                failures, f"{path}: {field}={metadata.get(field)!r}; expected {wanted!r}")
     if not isinstance(metadata.get("continuous_signal_summary"), dict):
         fail(failures, f"{path}: continuous_signal_summary is missing")
     return metadata
@@ -340,16 +356,19 @@ def validate_metadata(
 def validate_csv_contract(folder: Path, expected_members: int, failures: list[str]) -> None:
     specifications = {
         CONTINUOUS_COPRIORITISATION_CSV: (
-            len(MANAGEMENT_ACTION_CODES),
-            {"action_code", "mean_t4_score_within_action", "t4_weighted_action_allocation_percent"},
+            len(CONSERVATION_ACTION_CODES),
+            {"action_code", "mean_t4_score_within_action",
+                "t4_weighted_action_allocation_percent"},
         ),
         MEMBERWISE_COPRIORITISATION_CSV: (
-            expected_members * len(MANAGEMENT_ACTION_CODES),
-            {"member_index", "action_code", "mean_t4_score_within_action", "t4_weighted_action_allocation_percent"},
+            expected_members * len(CONSERVATION_ACTION_CODES),
+            {"member_index", "action_code", "mean_t4_score_within_action",
+                "t4_weighted_action_allocation_percent"},
         ),
         MEMBERWISE_COPRIORITISATION_SUMMARY_CSV: (
-            len(MANAGEMENT_ACTION_CODES),
-            {"action_code", "mean_t4_score_within_action_mean", "t4_weighted_action_allocation_percent_mean"},
+            len(CONSERVATION_ACTION_CODES),
+            {"action_code", "mean_t4_score_within_action_mean",
+                "t4_weighted_action_allocation_percent_mean"},
         ),
     }
     for filename, (expected_rows, required_columns) in specifications.items():
@@ -363,7 +382,8 @@ def validate_csv_contract(folder: Path, expected_members: int, failures: list[st
             fail(failures, f"Cannot read {path}: {error}")
             continue
         if len(rows) != expected_rows:
-            fail(failures, f"{path}: expected {expected_rows} rows, found {len(rows)}")
+            fail(
+                failures, f"{path}: expected {expected_rows} rows, found {len(rows)}")
         missing = required_columns.difference(columns)
         if missing:
             fail(failures, f"{path}: missing columns {sorted(missing)}")
@@ -377,10 +397,12 @@ def validate_inventory(path: Path, expected_members: int, failures: list[str]) -
         fail(failures, f"Cannot read {path}: {error}")
         return []
     if len(rows) != expected_members:
-        fail(failures, f"{path}: expected {expected_members} rows, found {len(rows)}")
+        fail(
+            failures, f"{path}: expected {expected_members} rows, found {len(rows)}")
     required = {"member_index", "member_id", "priority_map"}
     if rows and not required.issubset(rows[0]):
-        fail(failures, f"{path}: missing columns {sorted(required.difference(rows[0]))}")
+        fail(
+            failures, f"{path}: missing columns {sorted(required.difference(rows[0]))}")
     return rows
 
 
@@ -390,7 +412,8 @@ def reconstruct_modal(
     action_means: Mapping[int, np.ndarray],
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     counts = np.stack(
-        [np.sum((primary == code) & available, axis=0, dtype=np.uint16) for code in ALL_PRIMARY_CODES]
+        [np.sum((primary == code) & available, axis=0, dtype=np.uint16)
+         for code in ALL_PRIMARY_CODES]
     )
     available_count = np.sum(available, axis=0, dtype=np.uint16)
     maximum = np.max(counts, axis=0)
@@ -445,7 +468,8 @@ def validate_member_maps(
             fail(failures, f"Grid mismatch: {path}")
             continue
         written = read_raster(path)
-        observed = np.where(np.isfinite(written), written, NODATA_UINT8).astype(np.uint8)
+        observed = np.where(np.isfinite(written), written,
+                            NODATA_UINT8).astype(np.uint8)
         if not np.array_equal(observed, primary[index].astype(np.uint8)):
             fail(failures, f"{path}: differs from archive member {index}")
 
@@ -462,17 +486,18 @@ def validate_archive_and_products(
     signature = raster_signature(modal_path)
     height, width = signature[3], signature[2]
     expected_shape = (expected_members, height, width)
-    matrix_shape = (expected_members, len(MANAGEMENT_ACTION_CODES))
+    matrix_shape = (expected_members, len(CONSERVATION_ACTION_CODES))
     action_means = {
-        code: read_raster(folder / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif")
-        for code in MANAGEMENT_ACTION_CODES
+        code: read_raster(
+            folder / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif")
+        for code in CONSERVATION_ACTION_CODES
     }
     with np.load(archive_path, allow_pickle=False) as archive:
         required = {
             "postprocessing_version",
             "calibration_version",
             "calibration_method",
-            "management_action_codes",
+            "conservation_action_codes",
             "target4_crosscutting_code",
             "primary_class",
             "available",
@@ -495,18 +520,21 @@ def validate_archive_and_products(
             fail(failures, f"{archive_path}: wrong calibration version")
         if scalar_text(archive["calibration_method"]) != EXPECTED_CALIBRATION_METHOD:
             fail(failures, f"{archive_path}: wrong calibration method")
-        if tuple(np.asarray(archive["management_action_codes"]).astype(int)) != MANAGEMENT_ACTION_CODES:
-            fail(failures, f"{archive_path}: wrong management action codes")
+        if tuple(np.asarray(archive["conservation_action_codes"]).astype(int)) != CONSERVATION_ACTION_CODES:
+            fail(failures, f"{archive_path}: wrong conservation action codes")
         if scalar_int(archive["target4_crosscutting_code"]) != TARGET4_CODE:
             fail(failures, f"{archive_path}: wrong Target 4 code")
 
         primary = np.asarray(archive["primary_class"], dtype=np.uint8)
         available = np.asarray(archive["available"], dtype=bool)
-        margin = np.asarray(archive["winning_margin_eight_actions_calibrated"], dtype=np.float32)
-        target4 = np.asarray(archive["target4_calibrated_score"], dtype=np.float32)
+        margin = np.asarray(
+            archive["winning_margin_eight_actions_calibrated"], dtype=np.float32)
+        target4 = np.asarray(
+            archive["target4_calibrated_score"], dtype=np.float32)
         for name, values in (("primary_class", primary), ("available", available), ("margin", margin), ("target4", target4)):
             if values.shape != expected_shape:
-                fail(failures, f"{archive_path}: {name} shape {values.shape}; expected {expected_shape}")
+                fail(
+                    failures, f"{archive_path}: {name} shape {values.shape}; expected {expected_shape}")
         if primary.shape != expected_shape:
             return
         for name in (
@@ -517,12 +545,15 @@ def validate_archive_and_products(
             if np.asarray(archive[name]).shape != matrix_shape:
                 fail(failures, f"{archive_path}: {name} shape mismatch")
 
-        observed_codes = set(np.unique(primary[available]).astype(int).tolist())
+        observed_codes = set(
+            np.unique(primary[available]).astype(int).tolist())
         unexpected = observed_codes.difference(ALL_PRIMARY_CODES)
         if unexpected or TARGET4_CODE in observed_codes:
-            fail(failures, f"{archive_path}: invalid eight-action winners {sorted(unexpected)}")
+            fail(
+                failures, f"{archive_path}: invalid eight-action winners {sorted(unexpected)}")
         if np.any(primary[~available] != NODATA_UINT8):
-            fail(failures, f"{archive_path}: unavailable cells are not all nodata")
+            fail(
+                failures, f"{archive_path}: unavailable cells are not all nodata")
         finite_t4 = target4[np.isfinite(target4)]
         if finite_t4.size and (
             np.min(finite_t4) < -PERCENT_TOLERANCE
@@ -533,12 +564,16 @@ def validate_archive_and_products(
         if finite_margin.size and np.min(finite_margin) < -PERCENT_TOLERANCE:
             fail(failures, f"{archive_path}: negative winning margins")
 
-        modal, agreement, available_count, counts = reconstruct_modal(primary, available, action_means)
+        modal, agreement, available_count, counts = reconstruct_modal(
+            primary, available, action_means)
         written_modal = read_raster(modal_path)
-        written_modal_u8 = np.where(np.isfinite(written_modal), written_modal, NODATA_UINT8).astype(np.uint8)
+        written_modal_u8 = np.where(np.isfinite(
+            written_modal), written_modal, NODATA_UINT8).astype(np.uint8)
         if not np.array_equal(written_modal_u8, modal):
-            fail(failures, f"{modal_path}: differs from archive reconstruction")
-        compare_arrays(read_raster(folder / "kmgbf_modal_priority_agreement_percent.tif"), agreement, "modal agreement", failures)
+            fail(
+                failures, f"{modal_path}: differs from archive reconstruction")
+        compare_arrays(read_raster(folder / "kmgbf_modal_priority_agreement_percent.tif"),
+                       agreement, "modal agreement", failures)
         compare_arrays(
             read_raster(folder / "available_member_count.tif"),
             available_count.astype(float),
@@ -547,7 +582,8 @@ def validate_archive_and_products(
             tolerance=1.0e-6,
         )
         compare_arrays(
-            read_raster(folder / "kmgbf_mean_winning_margin_eight_actions_calibrated.tif"),
+            read_raster(
+                folder / "kmgbf_mean_winning_margin_eight_actions_calibrated.tif"),
             member_mean(margin),
             "mean eight-action winning margin",
             failures,
@@ -557,15 +593,18 @@ def validate_archive_and_products(
         selection_written = []
         for index, code in enumerate(ALL_PRIMARY_CODES):
             expected = percentage(counts[index], available_count)
-            observed = read_raster(folder / f"policy_selection_percent_code{code}.tif")
-            compare_arrays(observed, expected, f"selection code {code}", failures)
+            observed = read_raster(
+                folder / f"policy_selection_percent_code{code}.tif")
+            compare_arrays(observed, expected,
+                           f"selection code {code}", failures)
             selection_written.append(observed)
         sums = np.nansum(np.stack(selection_written), axis=0)
         valid = available_count > 0
         if np.any(valid & ~np.isclose(sums, 100.0, rtol=0.0, atol=SUM_TOLERANCE)):
-            fail(failures, f"{folder}: selection percentages do not sum to 100")
+            fail(
+                failures, f"{folder}: selection percentages do not sum to 100")
 
-        for code in MANAGEMENT_ACTION_CODES:
+        for code in CONSERVATION_ACTION_CODES:
             key = f"calibrated_score_code_{code}"
             if key in archive.files:
                 compare_arrays(
@@ -582,14 +621,16 @@ def validate_archive_and_products(
         target4_valid_count = np.sum(target4_valid, axis=0, dtype=np.uint16)
         total_signal_cell = np.sum(target4_clean, axis=0, dtype=np.float64)
         compare_arrays(
-            read_raster(folder / "target4_crosscutting_mean_fixed_pooled_calibrated_score.tif"),
+            read_raster(
+                folder / "target4_crosscutting_mean_fixed_pooled_calibrated_score.tif"),
             target4_mean,
             "cross-cutting Target 4 mean",
             failures,
             tolerance=1.0e-4,
         )
         compare_arrays(
-            read_raster(folder / "target4_crosscutting_valid_member_count.tif"),
+            read_raster(
+                folder / "target4_crosscutting_valid_member_count.tif"),
             target4_valid_count.astype(float),
             "Target 4 valid member count",
             failures,
@@ -598,12 +639,14 @@ def validate_archive_and_products(
 
         signal_by_action = np.zeros(matrix_shape, dtype=np.float64)
         mean_by_action = np.full(matrix_shape, np.nan, dtype=np.float64)
-        total_signal_member = np.sum(target4_clean, axis=(1, 2), dtype=np.float64)
-        for action_index, code in enumerate(MANAGEMENT_ACTION_CODES):
+        total_signal_member = np.sum(
+            target4_clean, axis=(1, 2), dtype=np.float64)
+        for action_index, code in enumerate(CONSERVATION_ACTION_CODES):
             selected = available & (primary == code)
             selected_t4 = selected & target4_valid
             count_cell = np.sum(selected_t4, axis=0, dtype=np.uint16)
-            signal_cell = np.sum(np.where(selected_t4, target4, 0.0), axis=0, dtype=np.float64)
+            signal_cell = np.sum(
+                np.where(selected_t4, target4, 0.0), axis=0, dtype=np.float64)
             expected_mean = np.divide(
                 signal_cell,
                 count_cell,
@@ -612,14 +655,16 @@ def validate_archive_and_products(
             )
             expected_allocation = percentage(signal_cell, total_signal_cell)
             compare_arrays(
-                read_raster(folder / f"coprioritisation_mean_t4_score_when_action_code{code}.tif"),
+                read_raster(
+                    folder / f"coprioritisation_mean_t4_score_when_action_code{code}.tif"),
                 expected_mean,
                 f"mean Target 4 within action {code}",
                 failures,
                 tolerance=1.0e-4,
             )
             compare_arrays(
-                read_raster(folder / f"coprioritisation_t4_signal_allocation_percent_code{code}.tif"),
+                read_raster(
+                    folder / f"coprioritisation_t4_signal_allocation_percent_code{code}.tif"),
                 expected_allocation,
                 f"Target 4 signal allocation to action {code}",
                 failures,
@@ -635,23 +680,27 @@ def validate_archive_and_products(
                 where=count_member > 0,
             )
 
-        expected_member_allocation = percentage(signal_by_action, total_signal_member[:, None])
+        expected_member_allocation = percentage(
+            signal_by_action, total_signal_member[:, None])
         compare_arrays(
-            np.asarray(archive["target4_signal_by_action_per_member"], dtype=np.float64),
+            np.asarray(
+                archive["target4_signal_by_action_per_member"], dtype=np.float64),
             signal_by_action,
             "archive Target 4 signal by action",
             failures,
             tolerance=1.0e-6,
         )
         compare_arrays(
-            np.asarray(archive["mean_t4_within_action_per_member"], dtype=np.float64),
+            np.asarray(
+                archive["mean_t4_within_action_per_member"], dtype=np.float64),
             mean_by_action,
             "archive mean Target 4 within action",
             failures,
             tolerance=1.0e-6,
         )
         compare_arrays(
-            np.asarray(archive["t4_weighted_action_allocation_percent_per_member"], dtype=np.float64),
+            np.asarray(
+                archive["t4_weighted_action_allocation_percent_per_member"], dtype=np.float64),
             expected_member_allocation,
             "archive Target 4 weighted allocation",
             failures,
@@ -660,30 +709,36 @@ def validate_archive_and_products(
         allocated = np.sum(signal_by_action, axis=1)
         expected_allocated_percent = percentage(allocated, total_signal_member)
         compare_arrays(
-            np.asarray(archive["target4_allocated_signal_per_member"], dtype=np.float64),
+            np.asarray(
+                archive["target4_allocated_signal_per_member"], dtype=np.float64),
             allocated,
             "archive allocated Target 4 signal",
             failures,
             tolerance=1.0e-6,
         )
         compare_arrays(
-            np.asarray(archive["target4_allocated_signal_percent_per_member"], dtype=np.float64),
+            np.asarray(
+                archive["target4_allocated_signal_percent_per_member"], dtype=np.float64),
             expected_allocated_percent,
             "archive allocated Target 4 signal percent",
             failures,
             tolerance=1.0e-6,
         )
-        finite_allocation = expected_member_allocation[np.isfinite(expected_member_allocation)]
+        finite_allocation = expected_member_allocation[np.isfinite(
+            expected_member_allocation)]
         if finite_allocation.size and (
             np.min(finite_allocation) < -PERCENT_TOLERANCE
             or np.max(finite_allocation) > 100 + PERCENT_TOLERANCE
         ):
-            fail(failures, f"{archive_path}: continuous allocations outside 0–100")
+            fail(
+                failures, f"{archive_path}: continuous allocations outside 0–100")
         if np.any(np.nansum(expected_member_allocation, axis=1) > 100 + SUM_TOLERANCE):
-            fail(failures, f"{archive_path}: action allocations exceed total Target 4 signal")
+            fail(
+                failures, f"{archive_path}: action allocations exceed total Target 4 signal")
 
         if check_member_maps:
-            validate_member_maps(folder, member_rows, primary, signature, failures)
+            validate_member_maps(folder, member_rows,
+                                 primary, signature, failures)
 
 
 def validate_group(
@@ -700,14 +755,17 @@ def validate_group(
         fail(failures, f"Missing {folder}")
         return
     required = expected_group_files()
-    missing = [folder / name for name in required if not (folder / name).is_file()]
+    missing = [
+        folder / name for name in required if not (folder / name).is_file()]
     for path in missing:
         fail(failures, f"Missing {path}")
     if missing:
         return
-    validate_metadata(folder / "metadata.json", ssp, radius, expected_members, failures)
+    validate_metadata(folder / "metadata.json", ssp,
+                      radius, expected_members, failures)
     validate_csv_contract(folder, expected_members, failures)
-    member_rows = validate_inventory(folder / "member_inventory.csv", expected_members, failures)
+    member_rows = validate_inventory(
+        folder / "member_inventory.csv", expected_members, failures)
 
     reference = raster_signature(folder / "kmgbf_modal_priority.tif")
     for name in required:
@@ -718,10 +776,10 @@ def validate_group(
         "kmgbf_modal_priority_agreement_percent.tif",
         "target4_crosscutting_mean_fixed_pooled_calibrated_score.tif",
         *[f"policy_selection_percent_code{code}.tif" for code in ALL_PRIMARY_CODES],
-        *[f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif" for code in MANAGEMENT_ACTION_CODES],
+        *[f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif" for code in CONSERVATION_ACTION_CODES],
         *[definition["file"] for definition in TARGET4_DIAGNOSTICS.values()],
     ]
-    for code in MANAGEMENT_ACTION_CODES:
+    for code in CONSERVATION_ACTION_CODES:
         percent_names.extend(
             [
                 f"coprioritisation_mean_t4_score_when_action_code{code}.tif",
@@ -730,8 +788,10 @@ def validate_group(
         )
     for name in percent_names:
         check_range(folder / name, 0.0, 100.0, failures, allow_empty=True)
-    check_range(folder / "available_member_count.tif", 0.0, expected_members, failures)
-    check_range(folder / "target4_crosscutting_valid_member_count.tif", 0.0, expected_members, failures)
+    check_range(folder / "available_member_count.tif",
+                0.0, expected_members, failures)
+    check_range(folder / "target4_crosscutting_valid_member_count.tif",
+                0.0, expected_members, failures)
     check_range(
         folder / "kmgbf_mean_winning_margin_eight_actions_calibrated.tif",
         0.0,

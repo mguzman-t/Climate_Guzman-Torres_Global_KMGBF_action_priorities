@@ -476,7 +476,7 @@ function currentRecord() {
 function portfolioHtml(record) {
   const items = record.modal_portfolio || record.portfolio || [];
   return items
-    .filter(item => catalog.managementActionCodes.includes(Number(item.code)))
+    .filter(item => catalog.conservationActionCodes.includes(Number(item.code)))
     .map(item => `
       <div class="portfolio-row">
         <span class="portfolio-code">${shortAction(item.code)}</span>
@@ -859,7 +859,7 @@ async function initialise() {
     if (!String(catalog.schemaVersion || "").startsWith("4.")) {
       throw new Error(`unsupported catalogue schema ${catalog.schemaVersion}`);
     }
-    if (catalog.framework !== "eight_management_actions_plus_cross_cutting_target4") {
+    if (catalog.framework !== "eight_conservation_actions_plus_cross_cutting_target4") {
       throw new Error("catalogue does not describe the eight-action + cross-cutting Target 4 framework");
     }
 

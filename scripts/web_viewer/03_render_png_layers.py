@@ -325,7 +325,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             f"{catalogue_path}: schemaVersion={catalogue.get('schemaVersion')!r}; "
             f"expected {SCHEMA_VERSION!r}"
         )
-    if catalogue.get("framework") != "eight_management_actions_plus_cross_cutting_target4":
+    if catalogue.get("framework") != "eight_conservation_actions_plus_cross_cutting_target4":
         raise ValueError(f"{catalogue_path}: wrong analytical framework")
 
     countries_path = args.countries.expanduser().resolve()

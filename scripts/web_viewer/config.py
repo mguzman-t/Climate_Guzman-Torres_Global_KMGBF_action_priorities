@@ -16,13 +16,12 @@ REPO_ROOT = WORKFLOW_ROOT.parents[1]
 ANALYSIS_ROOT = Path(
     os.environ.get(
         "KMGBF_ANALYSIS_ROOT",
-        "/capacity/occr_davin/mguzman/P1/Connectivity/approach2/"
-        "kmgbf_memberwise_filtered_t4_v2_calibrated_180_"
-        "8_actions_crosscutting",
+        "/capacity/occr_davin/mguzman/P1/Connectivity/approach2/kmgbf_ensemble_8_actions_t4",
     )
 ).expanduser().resolve()
 
-DOCS = Path(os.environ.get("KMGBF_WEB_DOCS", REPO_ROOT / "docs")).expanduser().resolve()
+DOCS = Path(os.environ.get("KMGBF_WEB_DOCS", REPO_ROOT / "docs")
+            ).expanduser().resolve()
 WEB_DATA_DIR = DOCS / "data"
 WEB_PNG_DIR = DOCS / "data_png"
 WEB_BOUNDARY_DIR = DOCS / "data_boundaries"
@@ -59,13 +58,14 @@ SSP_LABELS = {
 }
 RADIUS_LABELS = {6: "300 km", 14: "700 km", 20: "1,000 km"}
 
-# Target 4 is intentionally absent from the conservation competition.
-MANAGEMENT_ACTION_CODES = (1, 21, 8, 10, 31, 32, 33, 34)
+# Target 4 is intentionally absent from the conservation competition
+
+CONSERVATION_ACTION_CODES = (1, 21, 8, 10, 31, 32, 33, 34)
 TARGET4_CODE = 4
 NO_POSITIVE_CODE = 0
 TIE_CODE = 97
 NODATA_UINT8 = 255
-ALL_PRIMARY_CODES = (NO_POSITIVE_CODE, *MANAGEMENT_ACTION_CODES, TIE_CODE)
+ALL_PRIMARY_CODES = (NO_POSITIVE_CODE, *CONSERVATION_ACTION_CODES, TIE_CODE)
 SOURCE_POLICY_CODES = (1, 21, 4, 8, 10, 31, 32, 33, 34)
 
 ACTION_LABELS = {

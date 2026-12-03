@@ -1,9 +1,9 @@
 {
   "schemaVersion": "4.2.0",
-  "title": "Global KM-GBF management priorities with cross-cutting Target 4",
+  "title": "Global KM-GBF conservation priorities with cross-cutting Target 4",
   "projection": "EPSG:8857",
-  "framework": "eight_management_actions_plus_cross_cutting_target4",
-  "managementActionCodes": [
+  "framework": "eight_conservation_actions_plus_cross_cutting_target4",
+  "conservationtActionCodes": [
     1,
     21,
     8,
@@ -91,7 +91,7 @@
     "featureCount": 258,
     "sha256": "83cec3a205fcfc3d5a6af226d4bf3c5debe03c35ad3b8efd1038102489d71672",
     "areaMethod": "exact_cell_country_polygon_intersection",
-    "displaySimplificationMeters": 0.0
+    "displaySimplificationMeters": 2500.0
   },
   "countryIndex": "country_stats/country_index.json",
   "countryStatisticsCsv": "country_stats/all_country_statistics.csv",
@@ -99,7 +99,7 @@
   "interpretation": {
     "modalArea": "Fraction of analysed national area assigned to each modal eight-action class.",
     "ensembleWeightedAllocation": "Country-area-weighted mean of cell-level member-selection percentages. It represents expected allocated area across equally weighted ensemble members.",
-    "agreement": "Percentage of available ensemble members supporting the modal management action; an ensemble summary, not a probability.",
+    "agreement": "Percentage of available ensemble members supporting the modal conservation action; an ensemble summary, not a probability.",
     "calibratedScore": "Frozen positive-only pooled target-specific empirical percentile.",
     "target4": "Cross-cutting threatened-species conservation importance; Target 4 does not compete in the eight-action winner selection.",
     "coprioritisation": "Continuous co-prioritisation reports two spatial summaries, not causal effectiveness or realised species recovery. First, mean calibrated Target 4 intensity is the area-weighted modelled T4 signal divided by the area-weighted eligible member-cell observations selecting an action as unique winner. Second, T4 national coverage is the action-associated modelled T4 signal divided by total modelled T4 signal across all T4-valid member-cell observations in the country. Signal associated with code 0, code 97, or no valid action selection remains unallocated, so the eight action shares can sum to less than 100 percent. It is not physical land coverage or conservation effectiveness. No Target 4 threshold is used."
@@ -123,7 +123,7 @@
   "layers": [
     {
       "file": "data_png/priority_ssp126_rad6.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp126",
@@ -146,7 +146,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp126_rad6.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp126",
@@ -1287,7 +1287,7 @@
     },
     {
       "file": "data_png/priority_ssp126_rad14.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp126",
@@ -1310,7 +1310,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp126_rad14.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp126",
@@ -2451,7 +2451,7 @@
     },
     {
       "file": "data_png/priority_ssp126_rad20.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp126",
@@ -2474,7 +2474,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp126_rad20.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp126",
@@ -3615,7 +3615,7 @@
     },
     {
       "file": "data_png/priority_ssp370_rad6.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp370",
@@ -3638,7 +3638,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp370_rad6.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp370",
@@ -4779,7 +4779,7 @@
     },
     {
       "file": "data_png/priority_ssp370_rad14.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp370",
@@ -4802,7 +4802,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp370_rad14.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp370",
@@ -5943,7 +5943,7 @@
     },
     {
       "file": "data_png/priority_ssp370_rad20.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp370",
@@ -5966,7 +5966,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp370_rad20.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp370",
@@ -7107,7 +7107,7 @@
     },
     {
       "file": "data_png/priority_ssp585_rad6.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp585",
@@ -7130,7 +7130,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp585_rad6.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp585",
@@ -8271,7 +8271,7 @@
     },
     {
       "file": "data_png/priority_ssp585_rad14.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp585",
@@ -8294,7 +8294,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp585_rad14.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp585",
@@ -9435,7 +9435,7 @@
     },
     {
       "file": "data_png/priority_ssp585_rad20.png",
-      "title": "Modal management action (eight-action competition)",
+      "title": "Modal conservation action (eight-action competition)",
       "kind": "categorical",
       "group": "priority",
       "ssp": "ssp585",
@@ -9458,7 +9458,7 @@
     },
     {
       "file": "data_png/modal_agreement_ssp585_rad20.png",
-      "title": "Modal management-action ensemble agreement",
+      "title": "Modal conservation-action ensemble agreement",
       "kind": "continuous",
       "group": "priority",
       "ssp": "ssp585",

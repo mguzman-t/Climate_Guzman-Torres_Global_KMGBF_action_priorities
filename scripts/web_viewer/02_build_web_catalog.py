@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the KM-GBF eight-action web catalogue and country statistics.
 
-Eight management actions compete.  Target 4 is exported and summarised as a
+Eight conservation actions compete.  Target 4 is exported and summarised as a
 separate cross-cutting threatened-species conservation layer.  Country results
 use exact polygon-intersection areas between the validated EPSG:8857 Natural
 Earth 1:10m country geometry and the 50-km Equal Earth raster grid. The outputs
@@ -53,7 +53,7 @@ from config import (
     EXPECTED_CALIBRATION_VERSION,
     EXPECTED_COUNTRY_FEATURES,
     EXPECTED_MEMBER_COUNT,
-    MANAGEMENT_ACTION_CODES,
+    CONSERVATION_ACTION_CODES,
     POSTPROCESSING_VERSION,
     RADII,
     RADIUS_LABELS,
@@ -172,7 +172,7 @@ def validate_analysis_identity(root: Path) -> dict:
     manifest = read_json(manifest_path)
     expected = {
         "postprocessing_version": POSTPROCESSING_VERSION,
-        "competing_management_action_codes": list(MANAGEMENT_ACTION_CODES),
+        "competing_conservation_action_codes": list(CONSERVATION_ACTION_CODES),
         "target4_crosscutting_code": 4,
         "target4_competes": False,
         "coprioritisation_mode": "continuous_only",
@@ -201,8 +201,8 @@ def validate_analysis_identity(root: Path) -> dict:
                 "member_count": EXPECTED_MEMBER_COUNT,
                 "source_calibration_version": EXPECTED_CALIBRATION_VERSION,
                 "source_calibration_method": EXPECTED_CALIBRATION_METHOD,
-                "management_action_codes": list(MANAGEMENT_ACTION_CODES),
-                "competing_management_action_count": len(MANAGEMENT_ACTION_CODES),
+                "conservation_action_codes": list(CONSERVATION_ACTION_CODES),
+                "competing_conservation_action_count": len(CONSERVATION_ACTION_CODES),
                 "target4_crosscutting_code": 4,
                 "target4_competes": False,
                 "all_primary_codes": list(ALL_PRIMARY_CODES),
@@ -396,7 +396,7 @@ def build_layers(root: Path, data_dir: Path, use_cog: bool) -> list[dict]:
                 layers,
                 folder / "kmgbf_modal_priority.tif",
                 f"priority_{ssp}_rad{radius}.tif",
-                "Modal management action (eight-action competition)",
+                "Modal conservation action (eight-action competition)",
                 "categorical",
                 "priority",
                 ssp,
@@ -409,7 +409,7 @@ def build_layers(root: Path, data_dir: Path, use_cog: bool) -> list[dict]:
                 layers,
                 folder / "kmgbf_modal_priority_agreement_percent.tif",
                 f"modal_agreement_{ssp}_rad{radius}.tif",
-                "Modal management-action ensemble agreement",
+                "Modal conservation-action ensemble agreement",
                 "continuous",
                 "priority",
                 ssp,
@@ -457,7 +457,7 @@ def build_layers(root: Path, data_dir: Path, use_cog: bool) -> list[dict]:
                 metric="available_member_count",
             )
 
-            for code in MANAGEMENT_ACTION_CODES:
+            for code in CONSERVATION_ACTION_CODES:
                 label = ACTION_LABELS[code]
                 add_layer(
                     layers,
@@ -551,7 +551,7 @@ def build_layers(root: Path, data_dir: Path, use_cog: bool) -> list[dict]:
                     metric=metric,
                 )
 
-            for code in MANAGEMENT_ACTION_CODES:
+            for code in CONSERVATION_ACTION_CODES:
                 label = ACTION_LABELS[code]
                 coprior_layers = (
                     (
@@ -745,7 +745,7 @@ def load_group_arrays(folder: Path, grid: GridDefinition) -> dict[str, np.ndarra
     }
     for code in ALL_PRIMARY_CODES:
         paths[f"selection_{code}"] = folder / f"policy_selection_percent_code{code}.tif"
-    for code in MANAGEMENT_ACTION_CODES:
+    for code in CONSERVATION_ACTION_CODES:
         paths[f"calibrated_score_{code}"] = folder / f"policy_mean_fixed_pooled_calibrated_score_code{code}.tif"
         paths[f"coprior_mean_t4_action_{code}"] = folder / f"coprioritisation_mean_t4_score_when_action_code{code}.tif"
         paths[f"coprior_t4_signal_allocation_{code}"] = folder / f"coprioritisation_t4_signal_allocation_percent_code{code}.tif"
@@ -881,7 +881,7 @@ def summarise_country(
     record["ensemble_weighted_allocation_sum_percent"] = rounded(allocation_sum, 4)
 
     action_metrics: dict[str, dict] = {}
-    for code in MANAGEMENT_ACTION_CODES:
+    for code in CONSERVATION_ACTION_CODES:
         allocation = allocations[str(code)]["area_percent"]
         score = weighted_mean(arrays[f"calibrated_score_{code}"][rr, cc], area_weights)
         action_metrics[str(code)] = {
@@ -895,9 +895,9 @@ def summarise_country(
         }
     record["action_metrics"] = action_metrics
     if equivalent_cells > 0:
-        modal_leader = max(MANAGEMENT_ACTION_CODES, key=lambda code: modal_shares[code])
+        modal_leader = max(CONSERVATION_ACTION_CODES, key=lambda code: modal_shares[code])
         allocation_leader = max(
-            MANAGEMENT_ACTION_CODES,
+            CONSERVATION_ACTION_CODES,
             key=lambda code: action_metrics[str(code)]["ensemble_weighted_allocation_percent"]
             if action_metrics[str(code)]["ensemble_weighted_allocation_percent"] is not None
             else -1,
@@ -941,7 +941,7 @@ def summarise_country(
     country_total_t4_signal = float(np.sum(area_weights * total_t4_signal_cell))
     coprioritisation: dict[str, dict] = {}
     allocated_t4_signal = 0.0
-    for code in MANAGEMENT_ACTION_CODES:
+    for code in CONSERVATION_ACTION_CODES:
         allocation_map = arrays[f"coprior_t4_signal_allocation_{code}"][rr, cc]
         action_t4_signal_cell = total_t4_signal_cell * np.where(
             np.isfinite(allocation_map), np.clip(allocation_map, 0, 100) / 100.0, 0.0
@@ -1131,7 +1131,7 @@ def write_country_outputs(
         "highest_mean_t4_priority_action_label",
         "highest_mean_t4_priority_score",
     ]
-    for code in MANAGEMENT_ACTION_CODES:
+    for code in CONSERVATION_ACTION_CODES:
         fieldnames.extend(
             [
                 f"code{code}_modal_area_percent",
@@ -1165,7 +1165,7 @@ def write_country_outputs(
             allocations = record.get("ensemble_weighted_allocations", {})
             flat["code0_ensemble_weighted_allocation_percent"] = allocations.get("0", {}).get("area_percent")
             flat["tie_ensemble_weighted_allocation_percent"] = allocations.get("97", {}).get("area_percent")
-            for code in MANAGEMENT_ACTION_CODES:
+            for code in CONSERVATION_ACTION_CODES:
                 metrics = record.get("action_metrics", {}).get(str(code), {})
                 coprior = record.get("coprioritisation", {}).get(str(code), {})
                 flat[f"code{code}_modal_area_percent"] = metrics.get("modal_area_percent")
@@ -1222,7 +1222,7 @@ def write_country_outputs(
             "It represents expected allocated area across equally weighted ensemble members."
         ),
         "agreementInterpretation": (
-            "Percentage of available ensemble members supporting the modal management action; "
+            "Percentage of available ensemble members supporting the modal conservation action; "
             "an ensemble summary, not a probability."
         ),
         "target4Interpretation": (
@@ -1302,10 +1302,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     catalogue = {
         "schemaVersion": SCHEMA_VERSION,
-        "title": "Global KM-GBF management priorities with cross-cutting Target 4",
+        "title": "Global KM-GBF conservation priorities with cross-cutting Target 4",
         "projection": "EPSG:8857",
-        "framework": "eight_management_actions_plus_cross_cutting_target4",
-        "managementActionCodes": list(MANAGEMENT_ACTION_CODES),
+        "framework": "eight_conservation_actions_plus_cross_cutting_target4",
+        "conservationtActionCodes": list(CONSERVATION_ACTION_CODES),
         "classes": {str(code): ACTION_LABELS[code] for code in ALL_PRIMARY_CODES},
         "colors": {str(code): ACTION_COLORS[code] for code in ALL_PRIMARY_CODES},
         "target4CrossCutting": {

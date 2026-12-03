@@ -1305,7 +1305,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "title": "Global KM-GBF conservation priorities with cross-cutting Target 4",
         "projection": "EPSG:8857",
         "framework": "eight_conservation_actions_plus_cross_cutting_target4",
-        "conservationtActionCodes": list(CONSERVATION_ACTION_CODES),
+        "conservationActionCodes": list(CONSERVATION_ACTION_CODES),
         "classes": {str(code): ACTION_LABELS[code] for code in ALL_PRIMARY_CODES},
         "colors": {str(code): ACTION_COLORS[code] for code in ALL_PRIMARY_CODES},
         "target4CrossCutting": {
